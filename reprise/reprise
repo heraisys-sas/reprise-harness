@@ -115,6 +115,7 @@ if len(sys.argv) > 1 and sys.argv[1] == 'verify':
     import reprise_verify
     sys.exit(reprise_verify.main(['check'] + sys.argv[2:]))
 if len(sys.argv) > 1 and sys.argv[1] in ('project-list', 'project-create', 'project-rename', 'project-associate', 'project-verify-set',
+                                          'project-space-add', 'project-space-remove', 'project-manifest',
                                           'project-workflow-show', 'project-workflow-propose', 'project-workflow-apply',
                                           'catalog-list', 'catalog-propose', 'catalog-apply', 'catalog-reset-propose', 'catalog-reset-apply', 'catalog-schema', 'project-kanban', 'project-kanban-move', 'persona-routes',
                                           'pilotage-propose', 'pilotage-send', 'pilotage-config-apply'):

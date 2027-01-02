@@ -277,6 +277,38 @@ class ProjectRegistryTests(unittest.TestCase):
                 ProjectRegistry(fail_dir)
         self.assertEqual(closed, [True])
 
+    def test_folder_project_and_typed_spaces(self):
+        folder = self.base / 'design-folder'
+        folder.mkdir()
+        (folder / 'brief.txt').write_text('hello')
+        project = self.registry.create('Studio', folder, workspace_kind='folder', encrypted=True)
+        self.assertEqual(project['workspace_kind'], 'folder')
+        self.assertEqual(project['source_repository'], '')
+        self.assertEqual(project['spaces'][0]['name'], 'main')
+        self.assertIs(project['spaces'][0]['encrypted'], True)
+
+        # Ajout d'un espace Git et d'un espace externe (sans identifiants dans l'URI).
+        project = self.registry.set_space(project['id'], {
+            'name': 'code', 'kind': 'git', 'path_or_uri': str(self.repo), 'encrypted': False})
+        project = self.registry.set_space(project['id'], {
+            'name': 'drive', 'kind': 'external', 'path_or_uri': 'https://drive.example/folder/abc', 'encrypted': False})
+        self.assertEqual([s['name'] for s in project['spaces']], ['code', 'drive', 'main'])
+
+        with self.assertRaises(ValueError):
+            self.registry.set_space(project['id'], {
+                'name': 'bad', 'kind': 'external', 'path_or_uri': 'https://user:pass@example.com/x'})
+        with self.assertRaisesRegex(ValueError, 'project-space-add'):
+            self.registry.associate_workspace(project['id'], 'codex', self.repo)
+
+        project = self.registry.remove_space(project['id'], 'drive')
+        self.assertEqual([s['name'] for s in project['spaces']], ['code', 'main'])
+
+        # Refus d'un dossier symlink.
+        link = self.base / 'symlink-folder'
+        link.symlink_to(folder)
+        with self.assertRaisesRegex(ValueError, 'symlink'):
+            self.registry.create('Sym', link, workspace_kind='folder')
+
 
 if __name__ == '__main__':
     unittest.main()

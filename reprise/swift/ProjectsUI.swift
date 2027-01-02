@@ -316,6 +316,7 @@ struct ProjectsPage: View {
     @State private var loadDiagnostic: String?
     @State private var selected: String?
     @State private var adding = false
+    @State private var onboardingWorkflow: (projectID: String, domain: String)?
     @State private var loadGeneration: UInt64 = 0
     @State private var refreshTick = 0
 
@@ -338,7 +339,7 @@ struct ProjectsPage: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Aucun projet enregistré").font(.headline)
                         Text("Choisissez un dépôt Git déjà présent sur ce Mac : Reprise le suit sans rien y modifier.").font(.callout)
-                        Button("Ajouter un dépôt…") { adding = true }
+                        Button("Nouveau projet…") { adding = true }
                     }
                 }
                 .padding(.horizontal, Layout.pagePadding)
@@ -354,9 +355,26 @@ struct ProjectsPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task(id: refreshTick) { await load() }
         .sheet(isPresented: $adding) {
-            AddRepositorySheet { created in
+            AddRepositorySheet { created, domain in
                 adding = false
-                if let created { selected = created; refreshTick += 1 }
+                if let created {
+                    selected = created
+                    refreshTick += 1
+                    if let domain {
+                        onboardingWorkflow = (created, domain)
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { onboardingWorkflow != nil },
+            set: { if !$0 { onboardingWorkflow = nil } }
+        )) {
+            if let pending = onboardingWorkflow {
+                WorkflowEditor(projectID: pending.projectID, initialSuperTeamDomain: pending.domain) { changed in
+                    onboardingWorkflow = nil
+                    if changed { refreshTick += 1 }
+                }
             }
         }
     }
@@ -405,7 +423,7 @@ struct ProjectsPage: View {
                 Label("Actualiser", systemImage: "arrow.clockwise")
             }
             .help("Recharger la liste des projets")
-            Button("Ajouter un dépôt…") { adding = true }
+            Button("Nouveau projet…") { adding = true }
             if let id = selected, !id.isEmpty {
                 Button("Demander dans Pilotage…") {
                     PilotageModel.shared.openProject(id)
@@ -462,8 +480,17 @@ struct ProjectSheet: View {
 
             switch tab {
             case "kanban":
-                KanbanView(projectID: id)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                if (project["workspace_kind"] as? String ?? "git") == "git" {
+                    KanbanView(projectID: id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                } else {
+                    ScrollView {
+                        FolderManifestView(project: project)
+                            .padding(.horizontal, Layout.pagePadding)
+                            .padding(.bottom, Layout.pagePadding)
+                            .frame(maxWidth: 1100, alignment: .leading)
+                    }
+                }
             case "ci":
                 ScrollView {
                     CIView(project: project)
@@ -903,6 +930,84 @@ struct KanbanMoveCard: View {
                 }
             }
         }
+    }
+}
+
+struct FolderManifestView: View {
+    var project: [String: Any]
+    @State private var state: Loaded<[String: Any]> = .idle
+    @State private var selectedSpace = ""
+
+    private var id: String { project["id"] as? String ?? "" }
+    private var folderSpaces: [String] {
+        (project["spaces"] as? [[String: Any]] ?? [])
+            .filter { ($0["kind"] as? String) == "folder" }
+            .compactMap { $0["name"] as? String }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Surface {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Suivi hors Git (manifeste SHA-256)").font(.headline)
+                    Text("Ce projet est un dossier local sans dépôt Git : le suivi repose sur le manifeste d'empreintes SHA-256 en lecture seule (aucun appel GitHub, aucun lien symbolique suivi).")
+                        .font(.callout).foregroundStyle(.secondary)
+                    WrappingHStack(spacing: 10, lineSpacing: 6) {
+                        if !folderSpaces.isEmpty {
+                            Picker("Espace", selection: $selectedSpace) {
+                                Text("Dossier principal").tag("")
+                                ForEach(folderSpaces, id: \.self) { Text($0).tag($0) }
+                            }
+                            .frame(maxWidth: 220)
+                        }
+                        Button("Calculer l'empreinte SHA-256") { Task { await compute() } }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+            switch state {
+            case .idle:
+                Text("Aucun manifeste calculé dans cette session.").font(.callout).foregroundStyle(.secondary)
+            case .loading:
+                InlineStatus(busy: true, message: "Calcul du manifeste SHA-256…")
+            case .failed(let message):
+                FailureNote(message: message, retry: { Task { await compute() } })
+            case .ready(let result):
+                let count = result["file_count"] as? Int ?? 0
+                let digest = result["folder_sha256"] as? String ?? ""
+                let files = result["files"] as? [[String: Any]] ?? []
+                Surface {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Manifeste").font(.headline)
+                            Spacer()
+                            StatusBadge(label: "\(count) fichier(s)", tone: .ok, context: "Manifeste", showsSymbol: true)
+                        }
+                        Text(digest).font(.caption.monospaced()).textSelection(.enabled)
+                        if result["truncated"] as? Bool == true {
+                            Text("Affichage limité aux 200 premiers fichiers (l'empreinte couvre tout le dossier).")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Divider()
+                        ForEach(Array(files.prefix(50).enumerated()), id: \.offset) { _, file in
+                            HStack(spacing: 8) {
+                                Text(file["path"] as? String ?? "").font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                Text("\(file["size"] as? Int ?? 0) o").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func compute() async {
+        state = .loading
+        var args = ["project-manifest", "--project-id", id]
+        if !selectedSpace.isEmpty { args += ["--space", selectedSpace] }
+        let result = await RepriseCLI.run(args, timeout: 120)
+        state = result["status"] as? String == "ok" ? .ready(result) : .failed(failure(result))
     }
 }
 

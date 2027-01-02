@@ -41,6 +41,8 @@ def kanban_board(registry, project_id, phase=None, deep=False, actor='operator')
     project = registry.get(project_id)
     if project is None:
         raise ValueError('Unknown project')
+    if (project.get('workspace_kind') or 'git') != 'git':
+        raise ValueError("Le Kanban GitHub n'est disponible que pour un projet Git.")
     workflow = project_workflow.show(registry, project_id)['workflow']
     if phase is not None:
         phase_ids = [item['id'] for item in workflow['project_template']['phases']]
@@ -71,6 +73,8 @@ def kanban_move(registry, project_id, number, field, target, sha256=None, actor=
     project = registry.get(project_id)
     if project is None:
         raise ValueError('Unknown project')
+    if (project.get('workspace_kind') or 'git') != 'git':
+        raise ValueError("Le Kanban GitHub n'est disponible que pour un projet Git.")
     repo = project_kanban.repo_from_origin(
         project_registry._git_origin(project['source_repository'], 'Source repository'))
     workflow = project_workflow.show(registry, project_id)['workflow']
@@ -123,7 +127,23 @@ def main(root, argv):
     create = commands.add_parser('project-create')
     create.add_argument('--name', required=True)
     create.add_argument('--root', required=True)
-    create.add_argument('--source', required=True)
+    create.add_argument('--source', help='dépôt Git source (obligatoire pour --kind git)')
+    create.add_argument('--kind', choices=('git', 'folder'), default='git',
+                        help='type de projet : git (défaut) ou folder (hors Git, #885)')
+    create.add_argument('--encrypted', action='store_true',
+                        help='marquer l\'espace principal comme sensible/chiffré (--kind folder)')
+    space_add = commands.add_parser('project-space-add', help='ajouter/mettre à jour un espace typé (#885)')
+    space_add.add_argument('--project-id', required=True)
+    space_add.add_argument('--name', required=True)
+    space_add.add_argument('--kind', choices=('git', 'folder', 'external'), required=True)
+    space_add.add_argument('--path', required=True)
+    space_add.add_argument('--encrypted', action='store_true')
+    space_rm = commands.add_parser('project-space-remove', help='retirer un espace nommé (#885)')
+    space_rm.add_argument('--project-id', required=True)
+    space_rm.add_argument('--name', required=True)
+    manifest = commands.add_parser('project-manifest', help='manifeste SHA-256 d\'un projet ou espace folder (#885)')
+    manifest.add_argument('--project-id', required=True)
+    manifest.add_argument('--space', help='nom de l\'espace (défaut : dossier principal)')
     rename = commands.add_parser('project-rename')
     rename.add_argument('--project-id', required=True)
     rename.add_argument('--name', required=True)
@@ -205,7 +225,40 @@ def main(root, argv):
             if args.command == 'project-list':
                 result = {'status': 'ok', 'projects': registry.list()}
             elif args.command == 'project-create':
-                result = {'status': 'ok', 'project': registry.create(args.name, args.root, args.source)}
+                result = {'status': 'ok', 'project': registry.create(
+                    args.name, args.root, args.source, workspace_kind=args.kind, encrypted=args.encrypted)}
+            elif args.command == 'project-space-add':
+                result = {'status': 'ok', 'project': registry.set_space(
+                    args.project_id,
+                    {'name': args.name, 'kind': args.kind, 'path_or_uri': args.path, 'encrypted': args.encrypted},
+                )}
+            elif args.command == 'project-space-remove':
+                result = {'status': 'ok', 'project': registry.remove_space(args.project_id, args.name)}
+            elif args.command == 'project-manifest':
+                import super_team_model
+                project = registry.get(args.project_id)
+                if project is None:
+                    raise ValueError('Unknown project')
+                if args.space:
+                    found = next((s for s in project.get('spaces', []) if s['name'] == args.space), None)
+                    if found is None:
+                        raise ValueError('Unknown space')
+                    if found['kind'] != 'folder':
+                        raise ValueError('Manifeste SHA-256 disponible pour les espaces folder uniquement')
+                    target = found['path_or_uri']
+                else:
+                    target = project['root_path']
+                data = super_team_model.manifest_folder(target)
+                result = {
+                    'status': 'ok',
+                    'project_id': args.project_id,
+                    'space': args.space,
+                    'root': target,
+                    'file_count': len(data['files']),
+                    'folder_sha256': data['folder_sha256'],
+                    'files': data['files'][:200],
+                    'truncated': len(data['files']) > 200,
+                }
             elif args.command == 'project-verify-set':
                 if args.clear:
                     config = None

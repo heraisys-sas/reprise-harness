@@ -148,6 +148,15 @@ class ProjectRegistry:
                     common_dir TEXT NOT NULL,
                     PRIMARY KEY(project_id, harness)
                 );
+                -- #885 : espaces typés (git|folder|external) par projet, compatibles multi-domaines #653.
+                CREATE TABLE IF NOT EXISTS project_spaces (
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 64),
+                    kind TEXT NOT NULL CHECK(kind IN ('git','folder','external')),
+                    path_or_uri TEXT NOT NULL,
+                    encrypted INTEGER NOT NULL DEFAULT 0 CHECK(encrypted IN (0, 1)),
+                    PRIMARY KEY(project_id, name)
+                );
                 -- #416 : catalogue transversal (personas, gabarits), copie par projet
                 -- (gabarits + affectations), journal des propositions appliquées.
                 -- Tables ajoutées : aucune ligne existante n'est touchée.
@@ -201,6 +210,9 @@ class ProjectRegistry:
                 columns = {row['name'] for row in self.db.execute('PRAGMA table_info(projects)')}
                 if 'verify_command' not in columns:
                     self.db.execute('ALTER TABLE projects ADD COLUMN verify_command TEXT')
+                # #885 : type d'espace principal ('git' par défaut, 'folder' hors Git).
+                if 'workspace_kind' not in columns:
+                    self.db.execute("ALTER TABLE projects ADD COLUMN workspace_kind TEXT NOT NULL DEFAULT 'git'")
                 self.db.commit()
             except BaseException:
                 self.db.rollback()
@@ -222,6 +234,7 @@ class ProjectRegistry:
         if row is None:
             return None
         result = dict(row)
+        result['workspace_kind'] = result.get('workspace_kind') or 'git'
         raw = result.pop('verify_command', None)
         try:
             result['verify'] = json.loads(raw) if raw else None
@@ -232,6 +245,17 @@ class ProjectRegistry:
                 'SELECT harness,path FROM project_workspaces WHERE project_id=? ORDER BY harness',
                 (result['id'],))
         }
+        result['spaces'] = [
+            {
+                'name': item['name'],
+                'kind': item['kind'],
+                'path_or_uri': item['path_or_uri'],
+                'encrypted': bool(item['encrypted']),
+            }
+            for item in self._optional_rows(
+                'SELECT name,kind,path_or_uri,encrypted FROM project_spaces WHERE project_id=? ORDER BY name',
+                (result['id'],))
+        ]
         return result
 
     @staticmethod
@@ -244,32 +268,108 @@ class ProjectRegistry:
             raise ValueError('Project name must contain 1 to 200 characters')
         return value.strip()
 
-    def create(self, name, root, source_repository):
-        """Create a project with a UUID; reject duplicate names and paths."""
+    def create(self, name, root, source_repository=None, *, workspace_kind='git', encrypted=False, spaces=None):
+        """Create a project with a UUID; supports 'git' repos and non-Git 'folder' projects (#885)."""
         name = self._name(name)
-        root_path = _directory(root, 'Project root')
-        source_path = _directory(source_repository, 'Source repository')
-        top, common = _git_info(source_path, 'Source repository')
-        if top != source_path:
-            raise ValueError('Source repository must be the canonical Git worktree root')
+        if workspace_kind not in ('git', 'folder'):
+            raise ValueError("workspace_kind must be 'git' or 'folder'")
+        if workspace_kind == 'folder':
+            candidate = Path(root).expanduser()
+            if candidate.is_symlink():
+                raise ValueError('Folder project root must not be a symlink')
+            root_path = _directory(root, 'Project root')
+            source_path = ''
+            common = ''
+            import super_team_model
+            raw_spaces = list(spaces) if spaces is not None else [
+                {'name': 'main', 'kind': 'folder', 'path_or_uri': root_path, 'encrypted': bool(encrypted)}
+            ]
+            validated_spaces = [self._validate_space_entry(item) for item in raw_spaces]
+        else:
+            if not source_repository:
+                raise ValueError('Source repository is required for git projects')
+            root_path = _directory(root, 'Project root')
+            source_path = _directory(source_repository, 'Source repository')
+            top, common = _git_info(source_path, 'Source repository')
+            if top != source_path:
+                raise ValueError('Source repository must be the canonical Git worktree root')
+            validated_spaces = [self._validate_space_entry(item) for item in (spaces or ())]
         project_id = str(uuid.uuid4())
         try:
             self.db.execute('BEGIN IMMEDIATE')
-            self.db.execute('INSERT INTO projects(id,name,name_key,root_path,source_repository,source_common_dir) VALUES(?,?,?,?,?,?)',
-                            (project_id, name, self._name_key(name), root_path, source_path, common))
+            self.db.execute(
+                'INSERT INTO projects(id,name,name_key,root_path,source_repository,source_common_dir,workspace_kind) '
+                'VALUES(?,?,?,?,?,?,?)',
+                (project_id, name, self._name_key(name), root_path, source_path, common, workspace_kind))
             # Root and source often name the same directory. Reserve the path
             # once in that case, while still reserving both distinct paths.
             paths = [(root_path, 'root')]
-            if source_path != root_path:
+            if source_path and source_path != root_path:
                 paths.append((source_path, 'source'))
             for path, kind in paths:
                 self.db.execute('INSERT INTO project_paths(canonical_path,project_id,kind) VALUES(?,?,?)',
                                 (path, project_id, kind))
+            for space in validated_spaces:
+                self.db.execute(
+                    'INSERT INTO project_spaces(project_id,name,kind,path_or_uri,encrypted) VALUES(?,?,?,?,?)',
+                    (project_id, space['name'], space['kind'], space['path_or_uri'], 1 if space['encrypted'] else 0))
             self.db.commit()
         except sqlite3.IntegrityError as exc:
             self.db.rollback()
             message = 'Project name is already registered' if 'projects.name' in str(exc) or 'project_name_key_unique' in str(exc) else 'Project path is already registered'
             raise ValueError(message) from exc
+        except BaseException:
+            self.db.rollback()
+            raise
+        return self.get(project_id)
+
+    def _validate_space_entry(self, space):
+        import super_team_model
+        clean = super_team_model.validate_space(space)
+        if clean['kind'] == 'folder':
+            candidate = Path(clean['path_or_uri']).expanduser()
+            if candidate.is_symlink():
+                raise ValueError('Folder space path must not be a symlink')
+            clean['path_or_uri'] = _directory(clean['path_or_uri'], 'Folder space')
+        elif clean['kind'] == 'git':
+            repo_path = _directory(clean['path_or_uri'], 'Git space')
+            top, _ = _git_info(repo_path, 'Git space')
+            if top != repo_path:
+                raise ValueError('Git space must be the canonical Git worktree root')
+            clean['path_or_uri'] = repo_path
+        return clean
+
+    def set_space(self, project_id, space):
+        """Ajoute ou met à jour un espace nommé (git|folder|external) sur un projet (#885)."""
+        clean = self._validate_space_entry(space)
+        try:
+            self.db.execute('BEGIN IMMEDIATE')
+            if self.db.execute('SELECT 1 FROM projects WHERE id=?', (str(project_id),)).fetchone() is None:
+                raise ValueError('Unknown project')
+            self.db.execute(
+                'INSERT INTO project_spaces(project_id,name,kind,path_or_uri,encrypted) VALUES(?,?,?,?,?) '
+                'ON CONFLICT(project_id,name) DO UPDATE SET kind=excluded.kind, '
+                'path_or_uri=excluded.path_or_uri, encrypted=excluded.encrypted',
+                (str(project_id), clean['name'], clean['kind'], clean['path_or_uri'], 1 if clean['encrypted'] else 0))
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        return self.get(project_id)
+
+    def remove_space(self, project_id, space_name):
+        """Retire un espace nommé d'un projet sans toucher aux fichiers sur disque (#885)."""
+        if not isinstance(space_name, str) or not space_name.strip():
+            raise ValueError('Space name required')
+        try:
+            self.db.execute('BEGIN IMMEDIATE')
+            if self.db.execute('SELECT 1 FROM projects WHERE id=?', (str(project_id),)).fetchone() is None:
+                raise ValueError('Unknown project')
+            cursor = self.db.execute('DELETE FROM project_spaces WHERE project_id=? AND name=?',
+                                     (str(project_id), space_name.strip()))
+            if cursor.rowcount != 1:
+                raise ValueError('Unknown space')
+            self.db.commit()
         except BaseException:
             self.db.rollback()
             raise
@@ -432,10 +532,12 @@ class ProjectRegistry:
             raise ValueError('Workspace must be the canonical Git worktree root')
         try:
             self.db.execute('BEGIN IMMEDIATE')
-            project = self.db.execute('SELECT source_repository,source_common_dir FROM projects WHERE id=?',
+            project = self.db.execute('SELECT source_repository,source_common_dir,workspace_kind FROM projects WHERE id=?',
                                       (str(project_id),)).fetchone()
             if project is None:
                 raise ValueError('Unknown project')
+            if (project['workspace_kind'] or 'git') != 'git':
+                raise ValueError('Git workspace association requires a git project; use project-space-add for folder projects')
             if common != project['source_common_dir']:
                 # Distinct clones have distinct common directories. An explicit
                 # operator assignment is allowed only when both local repositories

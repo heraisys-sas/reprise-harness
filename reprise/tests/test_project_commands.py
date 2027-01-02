@@ -177,6 +177,36 @@ class ProjectCommandsTests(unittest.TestCase):
         self.assertIn('relecteur', all_routes['routes'])
         self.assertIn('routes', all_routes['routes']['relecteur'])
 
+    def test_cli_folder_project_spaces_manifest_and_kanban_guard(self):
+        folder = self.base / 'compta'
+        folder.mkdir()
+        (folder / 'facture.txt').write_text('2027-01')
+        result, created = self.command('project-create', '--name', 'Compta', '--root', str(folder),
+                                       '--kind', 'folder', '--encrypted')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        project = created['project']
+        self.assertEqual(project['workspace_kind'], 'folder')
+        self.assertIs(project['spaces'][0]['encrypted'], True)
+        pid = project['id']
+
+        result, manifest = self.command('project-manifest', '--project-id', pid)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(manifest['file_count'], 1)
+        self.assertEqual(len(manifest['folder_sha256']), 64)
+
+        result, refused = self.command('project-kanban', '--project-id', pid)
+        self.assertEqual((result.returncode, refused['status']), (1, 'refused'))
+        self.assertIn('Git', refused['message'])
+
+        result, added = self.command('project-space-add', '--project-id', pid,
+                                     '--name', 'repo', '--kind', 'git', '--path', str(self.repo))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([s['name'] for s in added['project']['spaces']], ['main', 'repo'])
+
+        result, removed = self.command('project-space-remove', '--project-id', pid, '--name', 'repo')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([s['name'] for s in removed['project']['spaces']], ['main'])
+
     def test_cli_refuses_unknown_project_and_bad_harness_with_json(self):
         result, missing = self.command('project-rename', '--project-id', 'missing', '--name', 'Renamed')
         self.assertEqual(result.returncode, 1)
