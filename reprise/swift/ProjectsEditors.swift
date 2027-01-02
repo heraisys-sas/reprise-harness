@@ -1192,45 +1192,96 @@ struct FolderField: View {
 }
 
 struct AddRepositorySheet: View {
-    var onDone: (String?) -> Void
+    var onDone: (String?, String?) -> Void
+    @State private var projectKind = "git"  // git | folder
     @State private var name = ""
     @State private var root = ""
     @State private var source = ""
+    @State private var encrypted = false
+    @State private var superTeamDomain = ""
     @State private var busy = false
     @State private var error: String?
 
+    init(onDone: @escaping (String?) -> Void) {
+        self.onDone = { id, _ in onDone(id) }
+    }
+
+    init(onCreated: @escaping (String?, String?) -> Void) {
+        self.onDone = onCreated
+    }
+
+    var canAdd: Bool {
+        guard !busy, !name.trimmingCharacters(in: .whitespaces).isEmpty, !root.isEmpty else { return false }
+        return projectKind == "folder" || !source.isEmpty
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            EditorHeader(title: "Ajouter un dépôt",
-                         subtitle: "Reprise suit un dépôt Git déjà présent sur ce Mac. Rien n'est cloné ni modifié dans le dépôt.")
+            EditorHeader(
+                title: "Nouveau projet",
+                subtitle: projectKind == "git"
+                    ? "Reprise suit un dépôt Git déjà présent sur ce Mac. Rien n'est cloné ni modifié dans le dépôt."
+                    : "Reprise suit un dossier local hors Git (graphisme, administratif, comptabilité, rédaction) via son empreinte SHA-256."
+            )
             Form {
+                Picker("Type de projet", selection: $projectKind) {
+                    Text("Dépôt Git").tag("git")
+                    Text("Dossier local (hors Git)").tag("folder")
+                }
+                .pickerStyle(.segmented)
                 TextField("Nom du projet", text: $name)
-                FolderField(label: "Dossier de travail du projet", path: $root)
-                FolderField(label: "Dépôt Git source (racine du clone)", path: $source)
-                Text("Le dossier de travail peut être le dépôt lui-même.").font(.caption).foregroundStyle(.secondary)
+                if projectKind == "git" {
+                    FolderField(label: "Dossier de travail du projet", path: $root)
+                    FolderField(label: "Dépôt Git source (racine du clone)", path: $source)
+                    Text("Le dossier de travail peut être le dépôt lui-même.").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    FolderField(label: "Dossier local du projet", path: $root)
+                    Toggle("Espace sensible / chiffré (administratif, comptabilité)", isOn: $encrypted)
+                    Picker("Patron Super Team initial", selection: $superTeamDomain) {
+                        Text("Aucun (par défaut)").tag("")
+                        Text("Création graphique").tag("creation_graphique")
+                        Text("Administratif et comptabilité").tag("admin_compta")
+                        Text("Lancement produit (hybride)").tag("hybride")
+                        Text("Logiciel").tag("logiciel")
+                    }
+                    Text("Si un patron est choisi, la feuille d'affectations s'ouvrira après création pour validation explicite (sha256).")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             .formStyle(.grouped)
             if let error { Label(error, systemImage: StatusTone.problem.symbol).foregroundStyle(StatusTone.problem.color).textSelection(.enabled) }
             HStack {
                 if busy { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("Annuler", role: .cancel) { onDone(nil) }
+                Button("Annuler", role: .cancel) { onDone(nil, nil) }
+                    .keyboardShortcut(.cancelAction)
                 Button("Ajouter") { add() }.keyboardShortcut(.defaultAction)
-                    .disabled(busy || name.isEmpty || root.isEmpty || source.isEmpty)
+                    .disabled(!canAdd)
             }
         }
         .padding(Layout.cardPadding)
-        .frame(minWidth: 620, minHeight: 360)
+        .frame(minWidth: 640, minHeight: 400)
         .onChange(of: source) { _, value in if root.isEmpty { root = value } }
     }
 
     private func add() {
         busy = true; error = nil
+        var args = ["project-create", "--name", name, "--root", root, "--kind", projectKind]
+        if projectKind == "git" {
+            args += ["--source", source]
+        } else if encrypted {
+            args.append("--encrypted")
+        }
+        let chosenDomain = (projectKind == "folder" && !superTeamDomain.isEmpty) ? superTeamDomain : nil
+        let requestArgs = args
         Task {
-            let result = await RepriseCLI.run(["project-create", "--name", name, "--root", root, "--source", source])
+            let result = await RepriseCLI.run(requestArgs)
             busy = false
-            if result["status"] as? String == "ok" { onDone((result["project"] as? [String: Any])?["id"] as? String) }
-            else { error = editorFailure(result) }
+            if result["status"] as? String == "ok" {
+                onDone((result["project"] as? [String: Any])?["id"] as? String, chosenDomain)
+            } else {
+                error = editorFailure(result)
+            }
         }
     }
 }
@@ -1248,9 +1299,14 @@ struct ProjectSettingsView: View {
     @State private var message: (String, StatusTone)?
     @State private var busy = false
     @State private var confirmClearVerify = false
+    @State private var newSpaceName = ""
+    @State private var newSpaceKind = "folder"
+    @State private var newSpacePath = ""
+    @State private var newSpaceEncrypted = false
 
     static let customSentinel = "__autre__"
     var id: String { project["id"] as? String ?? "" }
+    private var isGit: Bool { (project["workspace_kind"] as? String ?? "git") == "git" }
     private var projectSignature: String { jsonArgument(project) }
 
     private var harnessOptions: [String] {
@@ -1270,8 +1326,15 @@ struct ProjectSettingsView: View {
             Surface {
                 Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
                     row("Identifiant", project["id"] as? String)
+                    GridRow {
+                        Text("Type").foregroundStyle(.secondary)
+                        StatusBadge(label: isGit ? "Dépôt Git" : "Dossier local (hors Git)",
+                                    tone: .neutral, context: "Type", showsSymbol: false)
+                    }
                     row("Dossier de travail", project["root_path"] as? String)
-                    row("Dépôt source", project["source_repository"] as? String)
+                    if isGit {
+                        row("Dépôt source", project["source_repository"] as? String)
+                    }
                 }
             }
             Surface {
@@ -1293,41 +1356,99 @@ struct ProjectSettingsView: View {
             }
             Surface {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Workspaces des harness").font(.headline)
-                    let workspaces = project["workspaces"] as? [String: Any] ?? [:]
-                    if workspaces.isEmpty {
-                        Text("Aucun workspace associé.").font(.callout).foregroundStyle(.secondary)
+                    Text("Espaces du projet (multi-domaines / hybride)").font(.headline)
+                    let spaces = project["spaces"] as? [[String: Any]] ?? []
+                    if spaces.isEmpty {
+                        Text("Aucun espace nommé déclaré.").font(.callout).foregroundStyle(.secondary)
                     } else {
-                        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                            ForEach(workspaces.keys.sorted(), id: \.self) { key in
-                                GridRow {
-                                    Text(schema?.backend(key) ?? key).font(.callout.weight(.medium))
-                                    Text(workspaces[key] as? String ?? "").font(.callout).textSelection(.enabled)
+                        ForEach(Array(spaces.enumerated()), id: \.offset) { _, space in
+                            let sName = space["name"] as? String ?? ""
+                            let sKind = space["kind"] as? String ?? "folder"
+                            let sEncrypted = space["encrypted"] as? Bool == true
+                            let sPath = space["path_or_uri"] as? String ?? ""
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(sName).font(.callout.weight(.medium))
+                                StatusBadge(label: StepMetaLabels.spaceKind(sKind, encrypted: sEncrypted),
+                                            tone: sEncrypted ? .attention : .neutral,
+                                            context: "Espace \(sName)",
+                                            showsSymbol: sEncrypted)
+                                Text(sPath).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                    .lineLimit(1).truncationMode(.middle)
+                                Spacer(minLength: 4)
+                                Button("Retirer", role: .destructive) {
+                                    act(["project-space-remove", "--project-id", id, "--name", sName],
+                                        done: "Espace « \(sName) » retiré.")
                                 }
+                                .buttonStyle(.borderless).disabled(busy)
                             }
                         }
                     }
                     Divider()
                     WrappingHStack(spacing: 10, lineSpacing: 8) {
-                        Picker("Harness", selection: $harness) {
-                            ForEach(harnessOptions, id: \.self) { key in
-                                Text(schema?.backend(key) ?? key).tag(key)
+                        TextField("Nom (a-z, 0-9, - et _)", text: $newSpaceName)
+                            .frame(minWidth: 160, maxWidth: 200)
+                        Picker("Type", selection: $newSpaceKind) {
+                            Text("Dossier").tag("folder")
+                            Text("Dépôt Git").tag("git")
+                            Text("Externe (URI)").tag("external")
+                        }
+                        .frame(maxWidth: 180)
+                        Toggle("Chiffré / sensible", isOn: $newSpaceEncrypted)
+                    }
+                    if newSpaceKind == "external" {
+                        TextField("URI distante sans identifiants (https://…)", text: $newSpacePath)
+                    } else {
+                        FolderField(label: newSpaceKind == "git" ? "Racine du dépôt Git" : "Dossier local", path: $newSpacePath)
+                    }
+                    Button("Ajouter l'espace") {
+                        var args = ["project-space-add", "--project-id", id,
+                                    "--name", newSpaceName.trimmingCharacters(in: .whitespaces),
+                                    "--kind", newSpaceKind, "--path", newSpacePath]
+                        if newSpaceEncrypted { args.append("--encrypted") }
+                        act(args, done: "Espace ajouté.", clearSpace: true)
+                    }
+                    .disabled(busy || newSpaceName.trimmingCharacters(in: .whitespaces).isEmpty || newSpacePath.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            if isGit {
+                Surface {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Workspaces des harness").font(.headline)
+                        let workspaces = project["workspaces"] as? [String: Any] ?? [:]
+                        if workspaces.isEmpty {
+                            Text("Aucun workspace associé.").font(.callout).foregroundStyle(.secondary)
+                        } else {
+                            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                                ForEach(workspaces.keys.sorted(), id: \.self) { key in
+                                    GridRow {
+                                        Text(schema?.backend(key) ?? key).font(.callout.weight(.medium))
+                                        Text(workspaces[key] as? String ?? "").font(.callout).textSelection(.enabled)
+                                    }
+                                }
                             }
-                            Divider()
-                            Text("Autre…").tag(Self.customSentinel)
                         }
-                        .frame(maxWidth: 260)
-                        if harness == Self.customSentinel {
-                            TextField("Identifiant du harness", text: $customHarness)
-                                .frame(minWidth: 160, maxWidth: 240)
+                        Divider()
+                        WrappingHStack(spacing: 10, lineSpacing: 8) {
+                            Picker("Harness", selection: $harness) {
+                                ForEach(harnessOptions, id: \.self) { key in
+                                    Text(schema?.backend(key) ?? key).tag(key)
+                                }
+                                Divider()
+                                Text("Autre…").tag(Self.customSentinel)
+                            }
+                            .frame(maxWidth: 260)
+                            if harness == Self.customSentinel {
+                                TextField("Identifiant du harness", text: $customHarness)
+                                    .frame(minWidth: 160, maxWidth: 240)
+                            }
                         }
+                        FolderField(label: "Racine du worktree ou du clone", path: $workspace)
+                        Button("Associer") {
+                            act(["project-associate", "--project-id", id, "--harness", effectiveHarness, "--workspace", workspace],
+                                done: "Workspace associé.", clearWorkspace: true)
+                        }
+                        .disabled(busy || workspace.isEmpty || effectiveHarness.isEmpty)
                     }
-                    FolderField(label: "Racine du worktree ou du clone", path: $workspace)
-                    Button("Associer") {
-                        act(["project-associate", "--project-id", id, "--harness", effectiveHarness, "--workspace", workspace],
-                            done: "Workspace associé.", clearWorkspace: true)
-                    }
-                    .disabled(busy || workspace.isEmpty || effectiveHarness.isEmpty)
                 }
             }
             Surface {
@@ -1412,7 +1533,8 @@ struct ProjectSettingsView: View {
         act(["project-verify-set", "--project-id", id, "--config-file", "-"], done: "Commande de vérification enregistrée.", input: object)
     }
 
-    private func act(_ args: [String], done: String, input: [String: Any]? = nil, clearWorkspace: Bool = false) {
+    private func act(_ args: [String], done: String, input: [String: Any]? = nil,
+                     clearWorkspace: Bool = false, clearSpace: Bool = false) {
         busy = true; message = nil
         Task {
             let result = await RepriseCLI.run(args, input: input)
@@ -1420,6 +1542,7 @@ struct ProjectSettingsView: View {
             if result["status"] as? String == "ok" {
                 message = (done, .ok)
                 if clearWorkspace { workspace = ""; customHarness = "" }
+                if clearSpace { newSpaceName = ""; newSpacePath = ""; newSpaceEncrypted = false }
                 onChanged()
             } else {
                 message = (editorFailure(result), .problem)
