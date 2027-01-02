@@ -1,3 +1,4 @@
+import hashlib
 import json
 import socket
 import sys
@@ -22,6 +23,7 @@ class FakeMetaAI:
         self.sent = 0
         self.clear_after_sends = 1
         self.reject_attach = False
+        self.attached_override = None
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         srv.bind(str(path))
         srv.listen(4)
@@ -56,7 +58,8 @@ class FakeMetaAI:
                 paths = payload.get("paths") or []
                 self.attached.append(paths)
                 self.events.append("attach")
-                reply = {"ok": True, "attached": len(paths), "method": "drag_composer"}
+                count = len(paths) if self.attached_override is None else self.attached_override
+                reply = {"ok": True, "attached": count, "method": "drag_composer"}
         elif cmd == "insert":
             self.inserted.append(payload.get("text"))
             self.events.append("insert")
@@ -78,11 +81,24 @@ class FakeMetaAI:
 
 class UiDispatchTests(unittest.TestCase):
     def setUp(self):
+        uid._DIRTY_BLOCKED.clear()
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         (self.root / "inbox").mkdir()
         self.sock_path = self.root / "bridge.sock"
         self.fake = FakeMetaAI(self.sock_path)
+
+    def _img_entry(self, task_id, fname="01-ui.png", raw=b"\x89PNG\r\n\x1a\n"):
+        img_dir = self.root / "inbox" / task_id / "images"
+        img_dir.mkdir(parents=True, exist_ok=True)
+        img = img_dir / fname
+        img.write_bytes(raw)
+        return img, {
+            "name": f"images/{fname}",
+            "bytes": len(raw),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "mime": "image/png",
+        }
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -155,12 +171,9 @@ class UiDispatchTests(unittest.TestCase):
         self.assertFalse((self.root / ".ui-state" / "tache-0.json").exists())
 
     def test_dispatch_attaches_images_before_insert_and_send(self):
-        img_dir = self.root / "inbox" / "tache-img" / "images"
-        img_dir.mkdir(parents=True)
-        img = img_dir / "01-ui.png"
-        img.write_bytes(b"\x89PNG\r\n\x1a\n")
+        img, entry = self._img_entry("tache-img")
         (self.root / "inbox" / "tache-img.json").write_text(
-            json.dumps({"task_id": "tache-img", "images": [{"name": "images/01-ui.png"}]}),
+            json.dumps({"task_id": "tache-img", "images": [entry]}),
             encoding="utf-8",
         )
         self.assertEqual(uid.dispatch_pending(self.root, self.sock_path), 1)
@@ -172,7 +185,7 @@ class UiDispatchTests(unittest.TestCase):
 
     def test_dispatch_refuses_bad_image_path_and_does_not_starve_text_task(self):
         (self.root / "inbox" / "tache-a.json").write_text(
-            json.dumps({"task_id": "tache-a", "images": [{"name": "images/../../secret.png"}]}),
+            json.dumps({"task_id": "tache-a", "images": [{"name": "images/../../secret.png", "bytes": 8, "sha256": "0" * 64}]}),
             encoding="utf-8",
         )
         (self.root / "inbox" / "tache-b.json").write_text(
@@ -184,12 +197,28 @@ class UiDispatchTests(unittest.TestCase):
         self.assertTrue((self.root / ".ui-state" / "tache-b.json").exists())
         self.assertEqual(self.fake.attached, [])
 
+    def test_dispatch_refuses_tampered_sha_or_size(self):
+        _img, entry = self._img_entry("tache-sha")
+        bad_sha = dict(entry, sha256="f" * 64)
+        (self.root / "inbox" / "tache-sha.json").write_text(
+            json.dumps({"task_id": "tache-sha", "images": [bad_sha]}),
+            encoding="utf-8",
+        )
+        self.assertEqual(uid.dispatch_pending(self.root, self.sock_path), 0)
+        self.assertFalse((self.root / ".ui-state" / "tache-sha.json").exists())
+        self.assertEqual(self.fake.attached, [])
+        bad_size = dict(entry, bytes=entry["bytes"] + 1)
+        (self.root / "inbox" / "tache-sha.json").write_text(
+            json.dumps({"task_id": "tache-sha", "images": [bad_size]}),
+            encoding="utf-8",
+        )
+        self.assertEqual(uid.dispatch_pending(self.root, self.sock_path), 0)
+        self.assertEqual(self.fake.attached, [])
+
     def test_attach_failure_leaves_no_marker(self):
-        img_dir = self.root / "inbox" / "tache-fail" / "images"
-        img_dir.mkdir(parents=True)
-        (img_dir / "01-ui.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        _img, entry = self._img_entry("tache-fail")
         (self.root / "inbox" / "tache-fail.json").write_text(
-            json.dumps({"task_id": "tache-fail", "images": [{"name": "images/01-ui.png"}]}),
+            json.dumps({"task_id": "tache-fail", "images": [entry]}),
             encoding="utf-8",
         )
         self.fake.reject_attach = True
@@ -197,14 +226,49 @@ class UiDispatchTests(unittest.TestCase):
         self.assertFalse((self.root / ".ui-state" / "tache-fail.json").exists())
         self.assertEqual(self.fake.sent, 0)
 
+    def test_partial_attach_halts_cycle_and_blocks_dirty_socket(self):
+        _img, entry = self._img_entry("tache-1part")
+        (self.root / "inbox" / "tache-1part.json").write_text(
+            json.dumps({"task_id": "tache-1part", "images": [entry]}),
+            encoding="utf-8",
+        )
+        (self.root / "inbox" / "tache-2next.json").write_text(
+            json.dumps({"task_id": "tache-2next", "question": "apres"}),
+            encoding="utf-8",
+        )
+        self.fake.attached_override = 0
+        self.assertEqual(uid.dispatch_pending(self.root, self.sock_path), 0)
+        self.assertFalse((self.root / ".ui-state" / "tache-1part.json").exists())
+        self.assertFalse((self.root / ".ui-state" / "tache-2next.json").exists())
+        self.assertIn(str(self.sock_path), uid._DIRTY_BLOCKED)
+        self.assertEqual(self.fake.sent, 0)
+
+    def test_uncleared_composer_leaves_no_marker_and_stops_cycle(self):
+        _img, entry = self._img_entry("tache-1dirty")
+        (self.root / "inbox" / "tache-1dirty.json").write_text(
+            json.dumps({"task_id": "tache-1dirty", "images": [entry]}),
+            encoding="utf-8",
+        )
+        (self.root / "inbox" / "tache-2next.json").write_text(
+            json.dumps({"task_id": "tache-2next", "question": "apres"}),
+            encoding="utf-8",
+        )
+        self.fake.clear_after_sends = 99
+        self.assertEqual(uid.dispatch_pending(self.root, self.sock_path), 0)
+        self.assertEqual(self.fake.sent, 2)
+        self.assertFalse((self.root / ".ui-state" / "tache-1dirty.json").exists())
+        self.assertFalse((self.root / ".ui-state" / "tache-2next.json").exists())
+        self.assertIn(str(self.sock_path), uid._DIRTY_BLOCKED)
+        # Tant que len != 0, un cycle suivant ne réinjecte rien.
+        self.assertEqual(uid.dispatch_pending(self.root, self.sock_path), 0)
+        self.assertEqual(self.fake.sent, 2)
+
     def test_attach_retries_send_once_when_composer_not_cleared(self):
-        img_dir = self.root / "inbox" / "tache-retry" / "images"
-        img_dir.mkdir(parents=True)
-        (img_dir / "01-ui.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        _img, entry = self._img_entry("tache-retry")
         self.fake.clear_after_sends = 2
         res = uid.inject_task(
             self.sock_path, "tache-retry",
-            payload={"task_id": "tache-retry", "images": [{"name": "images/01-ui.png"}]},
+            payload={"task_id": "tache-retry", "images": [entry]},
             bridge_root=self.root, attach_settle_s=0.0,
         )
         self.assertEqual(self.fake.sent, 2)

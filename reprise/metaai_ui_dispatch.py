@@ -15,6 +15,7 @@
 # « jamais de démarrage silencieux » s'applique à l'INSTALLATEUR, pas au
 # daemon déjà installé explicitement par l'opérateur).
 
+import hashlib
 import json
 import os
 import re
@@ -25,6 +26,10 @@ import time
 from pathlib import Path
 
 _SAFE_TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024
+_DIRTY_BLOCKED: dict = {}
 
 # #489 : relance de la copie quand une tâche attend et que la socket est
 # muette (ReMetaAI peut s'arrêter seul). Au plus une tentative par fenêtre,
@@ -59,6 +64,10 @@ IMAGES_PROMPT = (
 
 class UiDispatchError(Exception):
     pass
+
+
+class PreDispatchRefusal(UiDispatchError):
+    """Refus survenu avant tout effet de bord dans le composer UI (#892)."""
 
 
 def log(msg: str) -> None:
@@ -99,40 +108,78 @@ def ping(socket_path: Path, timeout_s: float = 5.0) -> bool:
 
 
 def _resolve_image_paths(bridge_root, task_id: str, payload) -> list:
-    """Résout et confine payload['images'] sous <bridge_root>/inbox/<task_id>/images/ (#319)."""
+    """Résout, confine et vérifie taille/SHA-256 de payload['images'] sous inbox/<task_id>/images/ (#319)."""
     if not isinstance(payload, dict):
         return []
     images = payload.get("images")
     if not images:
         return []
     if not isinstance(images, list) or len(images) > 10:
-        raise UiDispatchError("images invalides dans le payload (1 à 10 attendues)")
+        raise PreDispatchRefusal("images invalides dans le payload (1 à 10 attendues)")
     if not bridge_root:
-        raise UiDispatchError("bridge_root requis pour joindre des images")
+        raise PreDispatchRefusal("bridge_root requis pour joindre des images")
     if not isinstance(task_id, str) or not _SAFE_TASK_ID.match(task_id):
-        raise UiDispatchError(f"task_id invalide pour images : {task_id!r}")
+        raise PreDispatchRefusal(f"task_id invalide pour images : {task_id!r}")
     base = (Path(bridge_root).expanduser() / "inbox" / task_id).resolve()
     images_root = (base / "images").resolve()
     if not images_root.is_relative_to(base):
-        raise UiDispatchError("dossier images hors du paquet de tâche")
+        raise PreDispatchRefusal("dossier images hors du paquet de tâche")
     resolved = []
+    total_bytes = 0
     for entry in images:
-        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            raise PreDispatchRefusal("entrée image invalide dans le payload")
+        name = entry.get("name")
+        expected_bytes = entry.get("bytes")
+        expected_sha = entry.get("sha256")
         if (not isinstance(name, str) or not name.startswith("images/")
                 or "\0" in name or "\\" in name or ".." in name.split("/")):
-            raise UiDispatchError(f"nom d'image invalide : {name!r}")
+            raise PreDispatchRefusal(f"nom d'image invalide : {name!r}")
+        if (isinstance(expected_bytes, bool) or not isinstance(expected_bytes, int)
+                or expected_bytes <= 0 or expected_bytes > MAX_IMAGE_BYTES):
+            raise PreDispatchRefusal(f"taille attendue invalide pour {name}")
+        if not isinstance(expected_sha, str) or not _SHA256_RE.match(expected_sha.lower()):
+            raise PreDispatchRefusal(f"sha256 attendu manquant ou invalide pour {name}")
         candidate = Path(os.path.normpath(str(base / name)))
         if not candidate.is_relative_to(images_root):
-            raise UiDispatchError(f"image hors de inbox/{task_id}/images/ : {name}")
+            raise PreDispatchRefusal(f"image hors de inbox/{task_id}/images/ : {name}")
         try:
             st = os.lstat(str(candidate))
         except OSError:
-            raise UiDispatchError(f"image absente : {name}") from None
+            raise PreDispatchRefusal(f"image absente : {name}") from None
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-            raise UiDispatchError(f"image non régulière ou lien symbolique : {name}")
+            raise PreDispatchRefusal(f"image non régulière ou lien symbolique : {name}")
         real = candidate.resolve(strict=True)
         if not real.is_relative_to(images_root):
-            raise UiDispatchError(f"image résolue hors de inbox/{task_id}/images/ : {name}")
+            raise PreDispatchRefusal(f"image résolue hors de inbox/{task_id}/images/ : {name}")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(str(real), flags)
+        except OSError:
+            raise PreDispatchRefusal(f"image illisible : {name}") from None
+        try:
+            fst = os.fstat(fd)
+            if not stat.S_ISREG(fst.st_mode) or fst.st_size != expected_bytes:
+                raise PreDispatchRefusal(f"taille d'image différente du payload pour {name}")
+            if fst.st_size <= 0 or fst.st_size > MAX_IMAGE_BYTES:
+                raise PreDispatchRefusal(f"taille d'image hors limite pour {name}")
+            total_bytes += fst.st_size
+            if total_bytes > MAX_TOTAL_IMAGE_BYTES:
+                raise PreDispatchRefusal("total d'images supérieur à 20 Mio")
+            digest = hashlib.sha256()
+            remaining = MAX_IMAGE_BYTES + 1
+            while remaining:
+                chunk = os.read(fd, min(65536, remaining))
+                if not chunk:
+                    break
+                digest.update(chunk)
+                remaining -= len(chunk)
+            if remaining == 0:
+                raise PreDispatchRefusal(f"image supérieure à 10 Mio : {name}")
+        finally:
+            os.close(fd)
+        if digest.hexdigest() != expected_sha.lower():
+            raise PreDispatchRefusal(f"empreinte sha256 différente du payload pour {name}")
         resolved.append(str(real))
     return resolved
 
@@ -149,12 +196,18 @@ def build_prompt(task_id: str, payload=None, template=None) -> str:
 
 def inject_task(socket_path: Path, task_id: str, template=None, payload=None,
                 bridge_root=None, attach_settle_s=None) -> dict:
-    """attach (si images) + inject + send pour une tâche ; vérifie le vidage du composer."""
+    """attach (si images) + inject + send pour une tâche ; refuse tout marker si composer non vidé."""
     image_paths = _resolve_image_paths(bridge_root, task_id, payload)
     if image_paths:
         att = send_command(socket_path, {"cmd": "attach", "paths": image_paths})
         if not att.get("ok"):
-            raise UiDispatchError(f"attach refusé: {att}")
+            raise PreDispatchRefusal(f"attach refusé: {att}")
+        attached_count = att.get("attached")
+        if attached_count != len(image_paths):
+            # Effet de bord partiel possible : ne pas continuer vers la tâche suivante.
+            raise UiDispatchError(
+                f"attach incomplet: {attached_count!r} sur {len(image_paths)} image(s) attendue(s)"
+            )
         settle = min(2.0, 0.4 * len(image_paths)) if attach_settle_s is None else float(attach_settle_s)
         if settle > 0:
             time.sleep(settle)
@@ -179,7 +232,9 @@ def inject_task(socket_path: Path, task_id: str, template=None, payload=None,
         time.sleep(0.8)
         st = send_command(socket_path, {"cmd": "len"})
         cleared = st.get("len") == 0
-    result = {"inserted": True, "sent": True, "composer_cleared": cleared}
+    if not cleared:
+        raise UiDispatchError(f"composer non vidé après envoi pour {task_id} (len={st.get('len')!r})")
+    result = {"inserted": True, "sent": True, "composer_cleared": True}
     if image_paths:
         result["attached"] = len(image_paths)
     return result
@@ -231,6 +286,17 @@ def dispatch_pending(bridge_root: Path, socket_path: Path, template=None, app_bi
     if not inbox.is_dir():
         return 0
     state.mkdir(parents=True, exist_ok=True)
+    sock_key = str(socket_path)
+    if sock_key in _DIRTY_BLOCKED:
+        try:
+            st = send_command(socket_path, {"cmd": "len"}, timeout_s=2.0)
+            if st.get("len") == 0:
+                log(f"composer de nouveau vide — reprise du dispatch UI après {_DIRTY_BLOCKED[sock_key]}")
+                del _DIRTY_BLOCKED[sock_key]
+            else:
+                return 0
+        except Exception:
+            return 0
     count = 0
     for f in sorted(inbox.glob("*.json")):
         if f.name.startswith("._") or f.name.startswith("~"):
@@ -250,11 +316,18 @@ def dispatch_pending(bridge_root: Path, socket_path: Path, template=None, app_bi
             marker.write_text(json.dumps(res), encoding="utf-8")
             count += 1
             log(f"prompt UI injecté pour {task_id} (composer vidé: {res.get('composer_cleared')})")
+        except PreDispatchRefusal as e:
+            # Aucun effet de bord UI : les tâches suivantes peuvent être traitées.
+            log(f"⚠ refus avant injection UI pour {task_id}: {e}")
+            continue
         except Exception as e:
             log(f"⚠ injection UI impossible pour {task_id}: {e}")
             if not ping(socket_path, timeout_s=1.0):
                 if app_binary:
                     relaunch_if_mute(socket_path, app_binary)
-                break  # socket muette : inutile d'insister sur les suivantes ce cycle
-            continue
+            else:
+                # Effet de bord partiel ou composer non vidé : bloquer ce socket
+                # tant que len != 0 pour éviter tout mélange ou doublon (#892).
+                _DIRTY_BLOCKED[sock_key] = task_id
+            break
     return count

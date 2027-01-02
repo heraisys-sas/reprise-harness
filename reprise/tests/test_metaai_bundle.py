@@ -532,6 +532,31 @@ class ImageAttachmentTests(unittest.TestCase):
         self.assertTrue(any(line.endswith(' src/a.py') for line in lines))
         self.assertTrue(any(line.endswith(' images/01-ui.png') for line in lines))
 
+    def test_bundle_images_namespace_collision_refused(self):
+        self._write('shots/ui.png', self._MIN_PNG)
+        (self.repo / 'images').write_text('collision\n')
+        git(self.repo, 'add', 'images')
+        git(self.repo, 'commit', '-q', '-m', 'collide file')
+        c1 = git(self.repo, 'rev-parse', 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'collision'):
+            self.bridge.call('reprise_delegate', {
+                'request_key': str(uuid.uuid4()), 'question': 'q', 'kind': 'review',
+                'backend': 'metaai', 'bundle': {'commit': c1, 'paths': ['images']},
+                'images': ['shots/ui.png']})
+        (self.repo / 'images').unlink()
+        git(self.repo, 'rm', '-q', 'images')
+        (self.repo / 'images').mkdir()
+        (self.repo / 'images' / 'note.txt').write_text('in images dir\n')
+        git(self.repo, 'add', 'images/note.txt')
+        git(self.repo, 'commit', '-q', '-m', 'collide dir')
+        c2 = git(self.repo, 'rev-parse', 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'collision'):
+            self.bridge.call('reprise_delegate', {
+                'request_key': str(uuid.uuid4()), 'question': 'q', 'kind': 'review',
+                'backend': 'metaai', 'bundle': {'commit': c2, 'paths': ['images']},
+                'images': ['shots/ui.png']})
+        self.assertEqual(self.bridge.metaai_tasks.list_tasks(), [])
+
     def test_refuses_bad_magic_ext_symlink_outside_oversize_and_other_backend(self):
         self._write('shots/fake.png', b'not a png at all')
         self._write('shots/doc.txt', b'hello world')

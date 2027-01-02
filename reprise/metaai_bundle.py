@@ -297,6 +297,13 @@ def _stage_and_rename(files, images, commit, inbox_dir, task_id,
     staging_root = inbox.parent / STAGING
     staging_root.mkdir(parents=True, exist_ok=True)
     stage = staging_root / ('%s-%s' % (task_id, uuid.uuid4().hex[:8]))
+    if images:
+        for name, _raw in files:
+            if name == IMAGES_DIR or name.startswith(IMAGES_DIR + '/'):
+                raise BundleRefused(
+                    'collision entre le fichier du bundle (%s) et le dossier %s/'
+                    % (name, IMAGES_DIR)
+                )
     manifest = manifest_bytes(commit, files, recommended_max_bytes=recommended_max_bytes, images=images)
     try:
         stage.mkdir()

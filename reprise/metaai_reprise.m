@@ -302,7 +302,9 @@ static BOOL composerSend(void) {
     return NO;
 }
 
-static BOOL composerAttach(NSArray *rawPaths, NSString **methodOut, NSString **errorOut) {
+static BOOL composerAttach(NSArray *rawPaths, NSString **methodOut,
+                           CGFloat *heightBeforeOut, CGFloat *heightAfterOut,
+                           NSString **errorOut) {
     if (![rawPaths isKindOfClass:[NSArray class]] || rawPaths.count == 0 || rawPaths.count > 10) {
         if (errorOut) *errorOut = @"paths : 1 à 10 chemins d'image requis";
         return NO;
@@ -383,16 +385,20 @@ static BOOL composerAttach(NSArray *rawPaths, NSString **methodOut, NSString **e
                 }
                 continue;
             }
+            CGFloat hBefore = dv.frame.size.height;
             BOOL done = [dv performDragOperation:info];
             if (done) {
                 if ([dv respondsToSelector:@selector(concludeDragOperation:)]) {
                     [dv concludeDragOperation:info];
                 }
+                CGFloat hAfter = dv.frame.size.height;
+                if (heightBeforeOut) *heightBeforeOut = hBefore;
+                if (heightAfterOut) *heightAfterOut = hAfter;
                 CGFloat area = dv.frame.size.width * dv.frame.size.height;
                 usedMethod = (area < 200000.0) ? @"drag_composer" : @"drag_window";
                 attached = YES;
-                mlog(@"attach: OK (%lu images) via %@ (area=%.0f)", (unsigned long)urls.count,
-                     usedMethod, area);
+                mlog(@"attach: OK (%lu images) via %@ (area=%.0f, h=%.0f->%.0f)", (unsigned long)urls.count,
+                     usedMethod, area, hBefore, hAfter);
                 break;
             } else if ([dv respondsToSelector:@selector(draggingExited:)]) {
                 [dv draggingExited:info];
@@ -427,10 +433,20 @@ static void handlePayload(NSDictionary *payload, NSFileHandle *client) {
         }
         NSString *method = nil;
         NSString *err = nil;
-        BOOL ok = composerAttach(raw, &method, &err);
+        CGFloat hBefore = 0.0, hAfter = 0.0;
+        BOOL ok = composerAttach(raw, &method, &hBefore, &hAfter, &err);
         if (ok) {
             NSUInteger count = [raw isKindOfClass:[NSArray class]] ? ((NSArray *)raw).count : 0;
-            reply = jsonReply(@{@"ok": @YES, @"attached": @(count), @"method": method ?: @"drag"});
+            // Remarque : AppKit ne permet pas de lire le tableau privé de pièces jointes SwiftUI ;
+            // height_before/height_after exposent une télémétrie brute (la mise en page SwiftUI
+            // s'effectue au cycle suivant).
+            reply = jsonReply(@{
+                @"ok": @YES,
+                @"attached": @(count),
+                @"method": method ?: @"drag",
+                @"height_before": @(hBefore),
+                @"height_after": @(hAfter),
+            });
         } else {
             reply = jsonReply(@{@"ok": @NO, @"note": err ?: @"attach échoué"});
         }
