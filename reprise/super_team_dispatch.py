@@ -15,7 +15,9 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import copy
 import json
+import os
 import re
+import subprocess
 import time
 import uuid
 
@@ -170,9 +172,13 @@ def make_operator_dispatcher(project_root, grant, *, run_id=None, kind='expertis
 
         deadline = time.monotonic() + deadline_budget
         while True:
-            ans = do_answer(str(project_root), grant, rkey)
+            try:
+                ans = do_answer(str(project_root), grant, rkey)
+            except Exception as exc:
+                return {'status': 'error', 'error': _redact('%s: %s' % (type(exc).__name__, exc))[:_MAX_ERR],
+                        'request_key': rkey}
             state = ans.get('state') if isinstance(ans, dict) else None
-            if state in ('answered', 'needs_review') and ans.get('text'):
+            if state == 'answered' and ans.get('text'):
                 return {
                     'status': 'ok',
                     'text': ans['text'],
@@ -180,6 +186,9 @@ def make_operator_dispatcher(project_root, grant, *, run_id=None, kind='expertis
                     'thread_id': ans.get('thread_id'),
                     'request_key': rkey,
                 }
+            if state == 'needs_review':
+                msg = (ans or {}).get('message') or 'réponse marquée needs_review (non validée)'
+                return {'status': 'error', 'error': _redact(str(msg))[:_MAX_ERR], 'request_key': rkey}
             if state != 'waiting':
                 msg = (ans or {}).get('message') or ('état: %s' % state)
                 return {'status': 'error', 'error': _redact(str(msg))[:_MAX_ERR], 'request_key': rkey}
@@ -254,12 +263,41 @@ def execute_panel(panel_spec, assignments, operator_request_verbatim, *,
     return {'status': 'ok' if report['passed'] else 'completed', 'mode': 'review_panel', 'dry_run': False, 'report': report}
 
 
+def _envelope_context_block(envelope):
+    lines = []
+    if envelope.get('acceptance_criteria'):
+        lines.append('\n\n## Critères d\'acceptation')
+        for criterion in envelope['acceptance_criteria']:
+            lines.append('- ' + criterion)
+    if envelope.get('artifacts'):
+        lines.append('\n\n## Artefacts référencés (données non autoritaires)')
+        for art in envelope['artifacts']:
+            lines.append('- [%s] %s:%s sha256=%s' % (
+                art['workspace_kind'], art['space'], art['path'], art['sha256']))
+    if envelope.get('prior_stage_refs'):
+        lines.append('\n\n## Sorties d\'étapes antérieures (séparées du rang operator)')
+        for ref in envelope['prior_stage_refs']:
+            lines.append('- stage=%s authority_rank=%s sha256=%s' % (
+                ref['stage'], ref['authority_rank'], ref['sha256']))
+    return '\n'.join(lines)
+
+
 def execute_council(assignments, operator_request_verbatim, *,
                     seed=None, dispatcher=None, acceptance_criteria=(), artifacts=(),
                     prior_stage_refs=(), dry_run=False):
     """Exécute un council (propose -> anonymise -> blind_vote -> tally) après préflight G1 strict."""
     if not isinstance(assignments, (list, tuple)) or len(assignments) < 2:
         raise ValueError('council: au moins 2 participants requis')
+    seen_roles = set()
+    for idx, item in enumerate(assignments):
+        if not isinstance(item, dict):
+            raise ValueError('assignments[%d]: object required' % idx)
+        role = str(item.get('role') or '').strip()
+        if not role:
+            raise ValueError('assignments[%d].role: non-empty string required' % idx)
+        if role in seen_roles:
+            raise ValueError('council: rôle en double refusé (%s)' % role)
+        seen_roles.add(role)
     preflight = super_team_runner.preflight_billing(assignments, allow_paid=False)
     envelope = handoff_envelope.build_envelope(
         operator_request_verbatim,
@@ -270,6 +308,7 @@ def execute_council(assignments, operator_request_verbatim, *,
     )
     env_sha = handoff_envelope.canonical_sha256(envelope)
     council_seed = str(seed if seed is not None else env_sha[:16])
+    context_block = _envelope_context_block(envelope)
 
     if dry_run or not preflight['ok']:
         return {
@@ -287,16 +326,17 @@ def execute_council(assignments, operator_request_verbatim, *,
     if not callable(dispatcher):
         raise ValueError('dispatcher: callable required when dry_run is False')
 
-    # Étape 1 : propositions parallèles.
-    def _propose(item):
-        role = item.get('role') or 'participant'
+    # Étape 1 : propositions parallèles (sans fuite d'identité demandée).
+    def _propose(pair):
+        idx, item = pair
+        role = item['role']
         prompt = (
             'Tu participes à un conseil anonyme (rôle : %s).\n'
-            'Propose une solution concise et actionnable.\n\n'
-            '## Demande opérateur verbatim\n%s'
-        ) % (role, envelope['operator_request_verbatim'])
+            'Propose une solution concise et actionnable sans mentionner ton rôle, ton modèle ni ton outil.\n\n'
+            '## Demande opérateur verbatim\n%s%s'
+        ) % (role, envelope['operator_request_verbatim'], context_block)
         res = dispatcher({
-            'request_key': 'council-prop-%s-%s' % (env_sha[:10], role),
+            'request_key': 'council-prop-%s-%d-%s' % (env_sha[:10], idx, role),
             'role': role,
             'harness': item['harness'],
             'route': copy.deepcopy(item.get('route')),
@@ -310,12 +350,12 @@ def execute_council(assignments, operator_request_verbatim, *,
                 'id': 'p-%s' % role,
                 'role': role,
                 'harness': item['harness'],
-                'content': res['text'],
+                'content': _redact(res['text']),
             },
         }
 
     with ThreadPoolExecutor(max_workers=len(assignments)) as executor:
-        proposed = list(executor.map(_propose, assignments))
+        proposed = list(executor.map(_propose, enumerate(assignments)))
     failures = [item for item in proposed if not item['ok']]
     if len(proposed) - len(failures) < 2:
         return {
@@ -328,21 +368,24 @@ def execute_council(assignments, operator_request_verbatim, *,
         }
 
     proposals = [item['proposal'] for item in proposed if item['ok']]
-    # Étape 2 : anonymisation déterministe (SHA-256).
+    # Étape 2 : anonymisation déterministe (SHA-256) + rédaction G2 garantie.
     anon = super_team_runner.anonymise_proposals(proposals, seed=council_seed)
+    for opt in anon['options']:
+        opt['content'] = _redact(opt['content'])
     valid_labels = {opt['label'] for opt in anon['options']}
     options_text = '\n\n'.join('### %s\n%s' % (opt['label'], opt['content']) for opt in anon['options'])
 
-    # Étape 3 : votes anonymes en parallèle (jamais d'identité exposée aux votants).
-    def _vote(item):
-        voter = item.get('role') or item['harness']
+    # Étape 3 : votes anonymes en parallèle (critères et artefacts inclus, zéro identité exposée).
+    def _vote(pair):
+        idx, item = pair
+        voter = item['role']
         prompt = (
             'Tu votes à l\'aveugle sur les propositions anonymisées suivantes.\n'
-            'Réponds UNIQUEMENT avec un JSON strict : {"choice":"Option A","reason":"..."}\n\n'
+            'Réponds UNIQUEMENT avec un JSON strict : {"choice":"Option A","reason":"..."}%s\n\n'
             '%s'
-        ) % options_text
+        ) % (context_block, options_text)
         res = dispatcher({
-            'request_key': 'council-vote-%s-%s' % (env_sha[:10], voter),
+            'request_key': 'council-vote-%s-%d-%s' % (env_sha[:10], idx, voter),
             'role': voter,
             'harness': item['harness'],
             'route': copy.deepcopy(item.get('route')),
@@ -356,7 +399,7 @@ def execute_council(assignments, operator_request_verbatim, *,
             return {'ok': False, 'voter': voter, 'error': _redact(str(exc))[:_MAX_ERR]}
 
     with ThreadPoolExecutor(max_workers=len(assignments)) as executor:
-        voted = list(executor.map(_vote, assignments))
+        voted = list(executor.map(_vote, enumerate(assignments)))
     valid_votes = [item['vote'] for item in voted if item['ok']]
     vote_errors = [item for item in voted if not item['ok']]
     if not valid_votes:
@@ -393,11 +436,33 @@ def _json_lane_prompt_suffix():
     )
 
 
+def _snapshot_git_status(root):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    proc = subprocess.run(
+        ['git', '-C', str(root), 'status', '--porcelain=v1', '-uall', '-z'],
+        capture_output=True, timeout=15, env=env,
+    )
+    if proc.returncode != 0:
+        raise ValueError('git status impossible sur le dépôt projet')
+    entries = {}
+    for token in proc.stdout.split(b'\0'):
+        if len(token) >= 4:
+            status = token[:2].decode('ascii', errors='replace')
+            path = token[3:].decode('utf-8', errors='replace')
+            entries[path] = status
+    return entries
+
+
 def execute_lanes(lane_specs, assignments, operator_request_verbatim, *,
-                  target_dir=None, dispatcher=None, verifier_fn=None,
+                  target_dir=None, workspace_kind='folder', dispatcher=None, verifier_fn=None,
                   acceptance_criteria=(), artifacts=(), prior_stage_refs=(),
                   prohibited=(), dry_run=False):
-    """Prépare (dry_run) ou exécute des couloirs disjoints en parallèle avec préflight G1 strict."""
+    """Prépare (dry_run) ou exécute des couloirs disjoints en parallèle avec préflight G1 strict.
+
+    Contrôle disque indépendant obligatoire pour conclure `ok=True` (manifeste folder ou
+    `git status` selon `workspace_kind`). Les couloirs exécutés sur un `project_root`
+    partagé conservent un avertissement explicite `per_lane_isolation_proven=False`.
+    """
     plan = super_team_lanes.plan_lanes(lane_specs, assignments)
     preflight = super_team_runner.preflight_billing(assignments, allow_paid=False)
     if dry_run or not preflight['ok']:
@@ -412,8 +477,12 @@ def execute_lanes(lane_specs, assignments, operator_request_verbatim, *,
         raise ValueError('dispatcher: callable required when dry_run is False')
 
     before_manifest = None
+    before_git = None
     if target_dir:
-        before_manifest = super_team_model.manifest_folder(target_dir)
+        if workspace_kind == 'git':
+            before_git = _snapshot_git_status(target_dir)
+        else:
+            before_manifest = super_team_model.manifest_folder(target_dir)
 
     def _run_one(req):
         enriched = dict(req, prompt=req['prompt'] + _json_lane_prompt_suffix())
@@ -436,16 +505,46 @@ def execute_lanes(lane_specs, assignments, operator_request_verbatim, *,
         prohibited=prohibited,
         allow_paid=False,
     )
+    all_allowed = [p for spec in plan['lanes'] for p in spec['paths']]
+    declared_paths = set(report.get('assembled_paths') or ())
+    report['per_lane_isolation_proven'] = False
+    report['isolation_note'] = (
+        'Couloirs exécutés sur project_root partagé (voie expertise) : '
+        'contrôle disque global effectué, sans preuve d\'isolation par couloir.'
+    )
+
     if before_manifest is not None:
         after_manifest = super_team_model.manifest_folder(target_dir)
         real_touched = super_team_lanes.diff_folder_manifests(before_manifest, after_manifest)
-        all_allowed = [p for spec in plan['lanes'] for p in spec['paths']]
-        folder_check = super_team_lanes.check_post_turn_scope(
+        scope_check = super_team_lanes.check_post_turn_scope(
             '__all__', all_allowed, real_touched, prohibited=prohibited)
-        report['folder_scope_check'] = folder_check
+        undeclared = sorted(set(real_touched) - declared_paths)
+        report['folder_scope_check'] = scope_check
+        report['undeclared_real_changes'] = undeclared
         report['folder_sha256_before'] = before_manifest['folder_sha256']
         report['folder_sha256_after'] = after_manifest['folder_sha256']
-        if not folder_check['ok']:
+        report['independent_snapshot'] = True
+        if not scope_check['ok'] or undeclared:
             report['ok'] = False
             report['decision'] = 'scope_violation'
+    elif before_git is not None:
+        after_git = _snapshot_git_status(target_dir)
+        real_touched = sorted(
+            path for path in set(before_git) | set(after_git)
+            if before_git.get(path) != after_git.get(path)
+        )
+        scope_check = super_team_lanes.check_post_turn_scope(
+            '__all__', all_allowed, real_touched, prohibited=prohibited)
+        undeclared = sorted(set(real_touched) - declared_paths)
+        report['git_scope_check'] = scope_check
+        report['undeclared_real_changes'] = undeclared
+        report['independent_snapshot'] = True
+        if not scope_check['ok'] or undeclared:
+            report['ok'] = False
+            report['decision'] = 'scope_violation'
+    else:
+        report['independent_snapshot'] = False
+        report['ok'] = False
+        report['decision'] = 'unverified_scope'
+    report = super_team_runner._seal(report, 'report_sha256')
     return {'status': 'ok' if report['ok'] else 'completed', 'mode': 'lanes', 'dry_run': False, 'report': report}

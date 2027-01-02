@@ -96,17 +96,25 @@ class SuperTeamDispatchTests(unittest.TestCase):
 
         def fake_dispatch(req):
             if req['request_key'].startswith('council-prop-'):
-                return {'status': 'ok', 'text': 'Proposition de ' + req['role']}
-            # Aucun nom de backend ni de rôle dans le prompt de vote.
+                self.assertIn('Critère X', req['prompt'])
+                return {'status': 'ok', 'text': 'Proposition de ' + req['role'] + ' ' + FAKE_SECRET}
+            # Aucun nom de backend ni de rôle dans le prompt de vote, mais critères inclus.
             self.assertNotIn('metaai', req['prompt'])
             self.assertNotIn('chatgpt', req['prompt'])
+            self.assertIn('Critère X', req['prompt'])
             return {'status': 'ok', 'text': '{"choice":"Option A","reason":"plus simple"}'}
 
-        res = dispatch.execute_council(assignments, 'Choisir une architecture', seed='s1', dispatcher=fake_dispatch)
+        res = dispatch.execute_council(assignments, 'Choisir une architecture',
+                                       seed='s1', acceptance_criteria=['Critère X'], dispatcher=fake_dispatch)
         self.assertEqual(res['status'], 'ok')
         self.assertEqual(res['tally']['winner'], 'Option A')
         self.assertFalse(res['tally']['tie'])
+        self.assertNotIn(FAKE_SECRET, json.dumps(res))
         self.assertEqual(len(res['tally']['tally_sha256']), 64)
+
+        with self.assertRaisesRegex(ValueError, 'rôle en double'):
+            dispatch.execute_council([{'role': 'a', 'harness': 'metaai'}, {'role': 'a', 'harness': 'chatgpt'}],
+                                     'Test', dry_run=True)
 
     def test_lanes_dry_run_and_folder_scope_check(self):
         specs = [
@@ -145,7 +153,22 @@ class SuperTeamDispatchTests(unittest.TestCase):
             res = dispatch.execute_lanes(specs, assignments, 'Décliner', target_dir=str(root), dispatcher=fake_dispatch)
             self.assertEqual(res['report']['ok'], True)
             self.assertEqual(res['report']['folder_scope_check']['ok'], True)
+            self.assertEqual(res['report']['undeclared_real_changes'], [])
+            self.assertIs(res['report']['per_lane_isolation_proven'], False)
             self.assertNotEqual(res['report']['folder_sha256_before'], res['report']['folder_sha256_after'])
+
+            # Sans instantané indépendant : jamais ok=True (fail-closed).
+            no_snap = dispatch.execute_lanes(specs, assignments, 'Décliner', target_dir=None, dispatcher=fake_dispatch)
+            self.assertEqual((no_snap['report']['ok'], no_snap['report']['decision']), (False, 'unverified_scope'))
+
+            # Modification disque non déclarée : refusé en scope_violation.
+            def sneak_dispatch(req):
+                if req['lane'] == 'identite':
+                    (root / 'web' / 'sneak.txt').write_text('oops')
+                return {'status': 'ok', 'text': '{"touched_paths":["identite/logo.svg"],"summary":"logo"}'}
+            sneaked = dispatch.execute_lanes(specs, assignments, 'Décliner', target_dir=str(root), dispatcher=sneak_dispatch)
+            self.assertEqual((sneaked['report']['ok'], sneaked['report']['decision']), (False, 'scope_violation'))
+            self.assertIn('web/sneak.txt', sneaked['report']['undeclared_real_changes'])
 
     def test_operator_dispatcher_polls_waiting_without_redispatch(self):
         calls = {'delegate': 0, 'answer': 0}
@@ -166,6 +189,22 @@ class SuperTeamDispatchTests(unittest.TestCase):
         res = d({'request_key': 'panel-x', 'harness': 'metaai', 'prompt': 'ping'})
         self.assertEqual(res['status'], 'ok')
         self.assertEqual(calls, {'delegate': 1, 'answer': 2})
+
+        # needs_review et exception dans answer_fn échouent proprement (fail-closed).
+        d_nr = dispatch.make_operator_dispatcher(
+            '/tmp', {}, run_id='r2', wait_seconds=10, poll_interval=0,
+            delegate_fn=lambda *a: {'status': 'admitted'},
+            answer_fn=lambda *a: {'state': 'needs_review', 'text': '{"verdict":"approve"}'},
+            sleeper=lambda _: None)
+        self.assertEqual(d_nr({'request_key': 'panel-nr', 'harness': 'metaai', 'prompt': 'ping'})['status'], 'error')
+
+        def boom(*a):
+            raise RuntimeError('sql busy')
+        d_err = dispatch.make_operator_dispatcher(
+            '/tmp', {}, run_id='r3', wait_seconds=10, poll_interval=0,
+            delegate_fn=lambda *a: {'status': 'admitted'},
+            answer_fn=boom, sleeper=lambda _: None)
+        self.assertEqual(d_err({'request_key': 'panel-err', 'harness': 'metaai', 'prompt': 'ping'})['status'], 'error')
 
 
 if __name__ == '__main__':

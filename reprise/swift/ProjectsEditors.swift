@@ -1762,6 +1762,10 @@ struct SuperTeamRunSheet: View {
     private var stepName: String { step["name"] as? String ?? step["id"] as? String ?? mode }
     private var shipPolicy: String { step["ship_policy"] as? String ?? "no_blocker" }
     private var maxCycles: Int { min(3, max(1, step["max_cycles"] as? Int ?? 3)) }
+    private var hasDuplicateRoles: Bool {
+        let keys = assignments.map { $0.role.trimmingCharacters(in: .whitespaces) }
+        return keys.contains("") || Set(keys).count != keys.count
+    }
 
     private var cliSubcommand: String {
         switch mode {
@@ -1833,16 +1837,25 @@ struct SuperTeamRunSheet: View {
             WrappingHStack(spacing: 8, lineSpacing: 6) {
                 if busy {
                     ProgressView().controlSize(.small)
-                    Button("Arrêter", role: .destructive) { stopHandle.stop() }
+                    Button("Arrêter l'attente", role: .destructive) { stopHandle.stop() }
+                        .help("Coupe le processus CLI local : les tours déjà admis côté Bridge peuvent continuer.")
                 }
                 Spacer()
                 Button("Prévisualiser (à blanc)") { run(dryRun: true) }
-                    .disabled(busy || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(busy || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasDuplicateRoles)
                 Button("Lancer en parallèle") { run(dryRun: false) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(busy || profile.isEmpty || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(busy || profile.isEmpty || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasDuplicateRoles)
                 Button("Fermer", role: .cancel) { onClose() }
                     .keyboardShortcut(.cancelAction)
+            }
+            if hasDuplicateRoles {
+                Label("Chaque participant ou couloir doit avoir un identifiant unique.", systemImage: StatusTone.attention.symbol)
+                    .font(.caption).foregroundStyle(StatusTone.attention.color)
+            }
+            if busy {
+                Text("« Arrêter l'attente » coupe uniquement la commande locale : les tours déjà admis côté Bridge peuvent continuer jusqu'à leur échéance.")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
         }
         .padding(Layout.cardPadding)
@@ -1996,7 +2009,7 @@ struct SuperTeamRunSheet: View {
         let requestArgs = args
         Task {
             let res = await RepriseCLI.run(requestArgs, timeout: dryRun ? 30 : 420, input: payload,
-                                           timeoutMessage: "Délai dépassé ou arrêt demandé : l'exécution Super Team a été arrêtée.",
+                                           timeoutMessage: "Attente locale interrompue (délai ou arrêt) : les tours déjà admis côté Bridge peuvent encore se terminer.",
                                            handle: currentHandle)
             busy = false
             if res["status"] as? String == "ok" || res["report"] != nil || res["tally"] != nil || res["preflight"] != nil {

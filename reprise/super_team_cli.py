@@ -311,6 +311,7 @@ def _dispatch(args):
         data = _require_object(_read_json(args.input))
         dispatcher = None
         target_dir = None
+        workspace_kind = 'folder'
         if not args.dry_run:
             if not args.project_id:
                 raise ValueError('--project-id requis hors --dry-run')
@@ -322,7 +323,8 @@ def _dispatch(args):
                 project = registry.get(args.project_id)
             if project is None:
                 raise ValueError('Unknown project')
-            target_dir = project['root_path'] if (project.get('workspace_kind') == 'folder') else None
+            workspace_kind = project.get('workspace_kind') or 'git'
+            target_dir = project['root_path']
             profile = args.profile
             if not profile:
                 found = operator_delegate.profiles(args.home)
@@ -358,7 +360,7 @@ def _dispatch(args):
         else:
             result = super_team_dispatch.execute_lanes(
                 data.get('lane_specs'), data.get('assignments'), data.get('operator_request_verbatim'),
-                target_dir=target_dir, dispatcher=dispatcher,
+                target_dir=target_dir, workspace_kind=workspace_kind, dispatcher=dispatcher,
                 acceptance_criteria=data.get('acceptance_criteria', ()),
                 artifacts=data.get('artifacts', ()),
                 prior_stage_refs=data.get('prior_stage_refs', ()),
