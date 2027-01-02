@@ -368,7 +368,9 @@ static BOOL composerAttach(NSArray *rawPaths, NSString **methodOut,
             info.numberOfValidItemsForDrop = (NSInteger)urls.count;
             info.draggingFormation = NSDraggingFormationDefault;
             NSDragOperation op = NSDragOperationCopy;
+            // Dès le premier contact avec une vue de dépôt, tout refus ultérieur est classé « drop ».
             if ([dv respondsToSelector:@selector(draggingEntered:)]) {
+                attemptedDrop = YES;
                 op = [dv draggingEntered:info];
             }
             if (op == NSDragOperationNone) {

@@ -31,6 +31,7 @@ MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024
 QUARANTINE_FILE = ".dirty-quarantine.json"
 _LOGGED_QUARANTINE: dict = {}
+_MEM_QUARANTINE: dict = {}
 
 # #489 : relance de la copie quand une tâche attend et que la socket est
 # muette (ReMetaAI peut s'arrêter seul). Au plus une tentative par fenêtre,
@@ -126,8 +127,11 @@ def _resolve_image_paths(bridge_root, task_id: str, payload) -> list:
         raise PreDispatchRefusal("bridge_root requis pour joindre des images")
     if not isinstance(task_id, str) or not _SAFE_TASK_ID.match(task_id):
         raise PreDispatchRefusal(f"task_id invalide pour images : {task_id!r}")
-    base = (Path(bridge_root).expanduser() / "inbox" / task_id).resolve()
-    images_root = (base / "images").resolve()
+    try:
+        base = (Path(bridge_root).expanduser() / "inbox" / task_id).resolve()
+        images_root = (base / "images").resolve()
+    except OSError as exc:
+        raise PreDispatchRefusal(f"dossier images inaccessible : {exc}") from exc
     if not images_root.is_relative_to(base):
         raise PreDispatchRefusal("dossier images hors du paquet de tâche")
     resolved = []
@@ -155,7 +159,10 @@ def _resolve_image_paths(bridge_root, task_id: str, payload) -> list:
             raise PreDispatchRefusal(f"image absente : {name}") from None
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
             raise PreDispatchRefusal(f"image non régulière ou lien symbolique : {name}")
-        real = candidate.resolve(strict=True)
+        try:
+            real = candidate.resolve(strict=True)
+        except OSError as exc:
+            raise PreDispatchRefusal(f"image inaccessible : {name} ({exc})") from exc
         if not real.is_relative_to(images_root):
             raise PreDispatchRefusal(f"image résolue hors de inbox/{task_id}/images/ : {name}")
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
@@ -164,24 +171,27 @@ def _resolve_image_paths(bridge_root, task_id: str, payload) -> list:
         except OSError:
             raise PreDispatchRefusal(f"image illisible : {name}") from None
         try:
-            fst = os.fstat(fd)
-            if not stat.S_ISREG(fst.st_mode) or fst.st_size != expected_bytes:
-                raise PreDispatchRefusal(f"taille d'image différente du payload pour {name}")
-            if fst.st_size <= 0 or fst.st_size > MAX_IMAGE_BYTES:
-                raise PreDispatchRefusal(f"taille d'image hors limite pour {name}")
-            total_bytes += fst.st_size
-            if total_bytes > MAX_TOTAL_IMAGE_BYTES:
-                raise PreDispatchRefusal("total d'images supérieur à 20 Mio")
-            digest = hashlib.sha256()
-            remaining = MAX_IMAGE_BYTES + 1
-            while remaining:
-                chunk = os.read(fd, min(65536, remaining))
-                if not chunk:
-                    break
-                digest.update(chunk)
-                remaining -= len(chunk)
-            if remaining == 0:
-                raise PreDispatchRefusal(f"image supérieure à 10 Mio : {name}")
+            try:
+                fst = os.fstat(fd)
+                if not stat.S_ISREG(fst.st_mode) or fst.st_size != expected_bytes:
+                    raise PreDispatchRefusal(f"taille d'image différente du payload pour {name}")
+                if fst.st_size <= 0 or fst.st_size > MAX_IMAGE_BYTES:
+                    raise PreDispatchRefusal(f"taille d'image hors limite pour {name}")
+                total_bytes += fst.st_size
+                if total_bytes > MAX_TOTAL_IMAGE_BYTES:
+                    raise PreDispatchRefusal("total d'images supérieur à 20 Mio")
+                digest = hashlib.sha256()
+                remaining = MAX_IMAGE_BYTES + 1
+                while remaining:
+                    chunk = os.read(fd, min(65536, remaining))
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                    remaining -= len(chunk)
+                if remaining == 0:
+                    raise PreDispatchRefusal(f"image supérieure à 10 Mio : {name}")
+            except OSError as exc:
+                raise PreDispatchRefusal(f"lecture d'image échouée pour {name} : {exc}") from exc
         finally:
             os.close(fd)
         if digest.hexdigest() != expected_sha.lower():
@@ -204,8 +214,21 @@ def inject_task(socket_path: Path, task_id: str, template=None, payload=None,
                 bridge_root=None, attach_settle_s=None) -> dict:
     """attach (si images) + inject + send pour une tâche ; refuse tout marker si composer non vidé."""
     image_paths = _resolve_image_paths(bridge_root, task_id, payload)
+    started = False
+
+    def _send(cmd_payload):
+        nonlocal started
+        try:
+            resp = send_command(socket_path, cmd_payload)
+        except SocketUnavailableError as exc:
+            if started:
+                raise UiDispatchError(f"socket perdue après début d'injection: {exc}") from exc
+            raise
+        started = True
+        return resp
+
     if image_paths:
-        att = send_command(socket_path, {"cmd": "attach", "paths": image_paths})
+        att = _send({"cmd": "attach", "paths": image_paths})
         if not att.get("ok"):
             if att.get("stage") == "validation":
                 raise PreDispatchRefusal(f"attach refusé (validation): {att}")
@@ -220,25 +243,25 @@ def inject_task(socket_path: Path, task_id: str, template=None, payload=None,
         if settle > 0:
             time.sleep(settle)
     prompt = build_prompt(task_id, payload=payload, template=template)
-    ins = send_command(socket_path, {"cmd": "insert", "text": prompt})
+    ins = _send({"cmd": "insert", "text": prompt})
     if not ins.get("ok"):
         raise UiDispatchError(f"insert refusé: {ins}")
-    snd = send_command(socket_path, {"cmd": "send"})
+    snd = _send({"cmd": "send"})
     if not snd.get("ok"):
         raise UiDispatchError(f"send refusé: {snd}")
     time.sleep(0.6)
-    st = send_command(socket_path, {"cmd": "len"})
+    st = _send({"cmd": "len"})
     cleared = st.get("len") == 0
     if not cleared and image_paths:
         # Quirk double-Enter / upload des vignettes (#319) : un seul retry send si non vidé.
         retry_wait = min(3.0, 1.0 + 0.5 * len(image_paths)) if attach_settle_s is None else float(attach_settle_s)
         if retry_wait > 0:
             time.sleep(retry_wait)
-        snd2 = send_command(socket_path, {"cmd": "send"})
+        snd2 = _send({"cmd": "send"})
         if not snd2.get("ok"):
             raise UiDispatchError(f"send (retry) refusé: {snd2}")
         time.sleep(0.8)
-        st = send_command(socket_path, {"cmd": "len"})
+        st = _send({"cmd": "len"})
         cleared = st.get("len") == 0
     if not cleared:
         raise UiDispatchError(f"composer non vidé après envoi pour {task_id} (len={st.get('len')!r})")
@@ -320,11 +343,13 @@ def write_quarantine(bridge_root: Path, task_id: str, reason: str) -> Path:
 def clear_quarantine(bridge_root: Path) -> bool:
     """Lève explicitement la quarantaine UI après nettoyage manuel du composer."""
     path = _quarantine_path(bridge_root)
-    _LOGGED_QUARANTINE.pop(str(path), None)
+    qkey = str(path)
+    _LOGGED_QUARANTINE.pop(qkey, None)
+    had_mem = _MEM_QUARANTINE.pop(qkey, None) is not None
     if path.exists():
         path.unlink()
         return True
-    return False
+    return had_mem
 
 
 def dispatch_pending(bridge_root: Path, socket_path: Path, template=None, app_binary=None) -> int:
@@ -336,9 +361,9 @@ def dispatch_pending(bridge_root: Path, socket_path: Path, template=None, app_bi
         return 0
     state.mkdir(parents=True, exist_ok=True)
     qpath = _quarantine_path(root)
-    quarantine = read_quarantine(root)
+    qkey = str(qpath)
+    quarantine = read_quarantine(root) or _MEM_QUARANTINE.get(qkey)
     if quarantine is not None:
-        qkey = str(qpath)
         if _LOGGED_QUARANTINE.get(qkey) != quarantine:
             _LOGGED_QUARANTINE[qkey] = quarantine
             log(
@@ -349,7 +374,7 @@ def dispatch_pending(bridge_root: Path, socket_path: Path, template=None, app_bi
         if app_binary and not ping(socket_path, timeout_s=1.0):
             relaunch_if_mute(socket_path, app_binary)
         return 0
-    _LOGGED_QUARANTINE.pop(str(qpath), None)
+    _LOGGED_QUARANTINE.pop(qkey, None)
     count = 0
     for f in sorted(inbox.glob("*.json")):
         if f.name.startswith("._") or f.name.startswith("~"):
@@ -382,7 +407,11 @@ def dispatch_pending(bridge_root: Path, socket_path: Path, template=None, app_bi
             # Effet de bord partiel ou composer non vidé : quarantaine persistante
             # (jamais levée sur le seul len==0, qui ignore les pièces jointes, #892).
             log(f"⚠ injection UI interrompue pour {task_id} (quarantaine persistée): {e}")
-            write_quarantine(root, task_id, str(e))
+            _MEM_QUARANTINE[qkey] = {"task_id": task_id, "reason": str(e)}
+            try:
+                write_quarantine(root, task_id, str(e))
+            except Exception as qerr:
+                log(f"⚠ CRITIQUE écriture quarantaine impossible ({qerr}) — blocage mémoire actif")
             if app_binary and not ping(socket_path, timeout_s=1.0):
                 relaunch_if_mute(socket_path, app_binary)
             break

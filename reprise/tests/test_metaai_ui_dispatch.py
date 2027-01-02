@@ -83,6 +83,7 @@ class FakeMetaAI:
 class UiDispatchTests(unittest.TestCase):
     def setUp(self):
         uid._LOGGED_QUARANTINE.clear()
+        uid._MEM_QUARANTINE.clear()
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         (self.root / "inbox").mkdir()
@@ -306,6 +307,54 @@ class UiDispatchTests(unittest.TestCase):
         # Déblocage explicite uniquement.
         self.assertTrue(uid.clear_quarantine(self.root))
         self.assertIsNone(uid.read_quarantine(self.root))
+
+    def test_socket_lost_after_attach_persists_quarantine(self):
+        from unittest import mock
+        _img, entry = self._img_entry("tache-midloss")
+        (self.root / "inbox" / "tache-midloss.json").write_text(
+            json.dumps({"task_id": "tache-midloss", "images": [entry]}),
+            encoding="utf-8",
+        )
+        calls = []
+
+        def fake_send(_sock, payload, timeout_s=10.0):
+            calls.append(payload.get("cmd"))
+            if payload.get("cmd") == "attach":
+                return {"ok": True, "attached": 1, "method": "drag_composer"}
+            raise uid.SocketUnavailableError("socket disparue après attach")
+
+        with mock.patch.object(uid, "send_command", side_effect=fake_send):
+            self.assertEqual(uid.dispatch_pending(self.root, self.sock_path), 0)
+        self.assertEqual(calls, ["attach", "insert"])
+        self.assertEqual(uid.read_quarantine(self.root)["task_id"], "tache-midloss")
+
+    def test_write_quarantine_failure_still_blocks_in_memory_and_relaunches(self):
+        from unittest import mock
+        _img, entry = self._img_entry("tache-qfail")
+        (self.root / "inbox" / "tache-qfail.json").write_text(
+            json.dumps({"task_id": "tache-qfail", "images": [entry]}),
+            encoding="utf-8",
+        )
+        self.fake.attached_override = 0
+        with mock.patch.object(uid, "write_quarantine", side_effect=OSError("disque plein")), \
+             mock.patch.object(uid, "ping", return_value=False), \
+             mock.patch.object(uid, "relaunch_if_mute") as relaunch:
+            self.assertEqual(uid.dispatch_pending(self.root, self.sock_path, app_binary="/x/ReMetaAI"), 0)
+            relaunch.assert_called_once_with(self.sock_path, "/x/ReMetaAI")
+        self.assertEqual(uid.dispatch_pending(self.root, self.sock_path), 0)
+        self.assertTrue(uid.clear_quarantine(self.root))
+
+    def test_oserror_during_image_validation_is_pre_dispatch_refusal(self):
+        from unittest import mock
+        _img, entry = self._img_entry("tache-oserr")
+        (self.root / "inbox" / "tache-oserr.json").write_text(
+            json.dumps({"task_id": "tache-oserr", "images": [entry]}),
+            encoding="utf-8",
+        )
+        with mock.patch.object(uid.os, "read", side_effect=OSError("EIO")):
+            self.assertEqual(uid.dispatch_pending(self.root, self.sock_path), 0)
+        self.assertIsNone(uid.read_quarantine(self.root))
+        self.assertEqual(uid.dispatch_pending(self.root, self.sock_path), 1)
 
     def test_attach_retries_send_once_when_composer_not_cleared(self):
         _img, entry = self._img_entry("tache-retry")
