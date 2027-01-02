@@ -47,7 +47,7 @@ def new_task_id() -> str:
 # toute évolution du protocole incrémente CONSIGNES_VERSION (test de
 # régression : présence + contenu dans test_metaai_taskstore.py et
 # test_metaai_consignes.py).
-CONSIGNES_VERSION = "3"
+CONSIGNES_VERSION = "4"
 CONSIGNES_ECHANGE = (
     "Protocole d'échange du pont Reprise <-> Meta AI (version " + CONSIGNES_VERSION + ") :\n"
     "1. Lis la tâche du fichier inbox/<task_id>.json du dossier partagé "
@@ -68,7 +68,11 @@ CONSIGNES_ECHANGE = (
     "6. Si la tâche porte un champ `bundle` (paquet de revue, #318), lis ensuite "
     "les fichiers du sous-dossier inbox/<task_id>/ en commençant par MANIFEST.txt "
     "(commit, puis une ligne « sha256 chemin » par fichier) ; ne les modifie pas et "
-    "cite chaque constat au format chemin:ligne."
+    "cite chaque constat au format chemin:ligne.\n"
+    "7. Si la tâche porte un champ `images` (#319), les images sont jointes "
+    "directement au message ; analyse-les visuellement (leur copie et empreintes "
+    "SHA-256 figurent aussi dans inbox/<task_id>/MANIFEST.txt). Si une image "
+    "n'est pas visible, dis-le dans `reponse` et baisse `confiance`."
 )
 
 

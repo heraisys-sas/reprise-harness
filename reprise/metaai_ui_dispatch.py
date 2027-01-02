@@ -16,10 +16,15 @@
 # daemon déjà installé explicitement par l'opérateur).
 
 import json
+import os
+import re
+import stat
 import subprocess
 import threading
 import time
 from pathlib import Path
+
+_SAFE_TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 
 # #489 : relance de la copie quand une tâche attend et que la socket est
 # muette (ReMetaAI peut s'arrêter seul). Au plus une tentative par fenêtre,
@@ -42,6 +47,13 @@ BUNDLE_PROMPT = (
     " Cette tâche joint un paquet de revue : après inbox/{task_id}.json, lis les "
     "fichiers du dossier inbox/{task_id}/ en commençant par MANIFEST.txt, et cite "
     "chaque constat au format chemin:ligne."
+)
+# #319 : ajouté quand la tâche joint des images attachées via ReMetaAI.
+IMAGES_PROMPT = (
+    " Cette tâche joint {count} image(s) attachée(s) directement à ce message "
+    "(copie et empreintes SHA-256 dans inbox/{task_id}/MANIFEST.txt) : analyse "
+    "les images jointes visuellement ; si une image manque ou n'est pas visible, "
+    "indique-le dans `reponse` et baisse `confiance`."
 )
 
 
@@ -86,16 +98,66 @@ def ping(socket_path: Path, timeout_s: float = 5.0) -> bool:
         return False
 
 
+def _resolve_image_paths(bridge_root, task_id: str, payload) -> list:
+    """Résout et confine payload['images'] sous <bridge_root>/inbox/<task_id>/images/ (#319)."""
+    if not isinstance(payload, dict):
+        return []
+    images = payload.get("images")
+    if not images:
+        return []
+    if not isinstance(images, list) or len(images) > 10:
+        raise UiDispatchError("images invalides dans le payload (1 à 10 attendues)")
+    if not bridge_root:
+        raise UiDispatchError("bridge_root requis pour joindre des images")
+    if not isinstance(task_id, str) or not _SAFE_TASK_ID.match(task_id):
+        raise UiDispatchError(f"task_id invalide pour images : {task_id!r}")
+    base = (Path(bridge_root).expanduser() / "inbox" / task_id).resolve()
+    images_root = (base / "images").resolve()
+    if not images_root.is_relative_to(base):
+        raise UiDispatchError("dossier images hors du paquet de tâche")
+    resolved = []
+    for entry in images:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if (not isinstance(name, str) or not name.startswith("images/")
+                or "\0" in name or "\\" in name or ".." in name.split("/")):
+            raise UiDispatchError(f"nom d'image invalide : {name!r}")
+        candidate = Path(os.path.normpath(str(base / name)))
+        if not candidate.is_relative_to(images_root):
+            raise UiDispatchError(f"image hors de inbox/{task_id}/images/ : {name}")
+        try:
+            st = os.lstat(str(candidate))
+        except OSError:
+            raise UiDispatchError(f"image absente : {name}") from None
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise UiDispatchError(f"image non régulière ou lien symbolique : {name}")
+        real = candidate.resolve(strict=True)
+        if not real.is_relative_to(images_root):
+            raise UiDispatchError(f"image résolue hors de inbox/{task_id}/images/ : {name}")
+        resolved.append(str(real))
+    return resolved
+
+
 def build_prompt(task_id: str, payload=None, template=None) -> str:
     tpl = template or PROMPT_TEMPLATE
     prompt = tpl.format(task_id=task_id)
     if isinstance(payload, dict) and payload.get("bundle"):
         prompt += BUNDLE_PROMPT.format(task_id=task_id)
+    if isinstance(payload, dict) and isinstance(payload.get("images"), list) and payload["images"]:
+        prompt += IMAGES_PROMPT.format(task_id=task_id, count=len(payload["images"]))
     return prompt
 
 
-def inject_task(socket_path: Path, task_id: str, template=None, payload=None) -> dict:
-    """inject + send pour une tâche ; vérifie le vidage du composer (len=0)."""
+def inject_task(socket_path: Path, task_id: str, template=None, payload=None,
+                bridge_root=None, attach_settle_s=None) -> dict:
+    """attach (si images) + inject + send pour une tâche ; vérifie le vidage du composer."""
+    image_paths = _resolve_image_paths(bridge_root, task_id, payload)
+    if image_paths:
+        att = send_command(socket_path, {"cmd": "attach", "paths": image_paths})
+        if not att.get("ok"):
+            raise UiDispatchError(f"attach refusé: {att}")
+        settle = min(2.0, 0.4 * len(image_paths)) if attach_settle_s is None else float(attach_settle_s)
+        if settle > 0:
+            time.sleep(settle)
     prompt = build_prompt(task_id, payload=payload, template=template)
     ins = send_command(socket_path, {"cmd": "insert", "text": prompt})
     if not ins.get("ok"):
@@ -106,7 +168,21 @@ def inject_task(socket_path: Path, task_id: str, template=None, payload=None) ->
     time.sleep(0.6)
     st = send_command(socket_path, {"cmd": "len"})
     cleared = st.get("len") == 0
-    return {"inserted": True, "sent": True, "composer_cleared": cleared}
+    if not cleared and image_paths:
+        # Quirk double-Enter / upload des vignettes (#319) : un seul retry send si non vidé.
+        retry_wait = min(3.0, 1.0 + 0.5 * len(image_paths)) if attach_settle_s is None else float(attach_settle_s)
+        if retry_wait > 0:
+            time.sleep(retry_wait)
+        snd2 = send_command(socket_path, {"cmd": "send"})
+        if not snd2.get("ok"):
+            raise UiDispatchError(f"send (retry) refusé: {snd2}")
+        time.sleep(0.8)
+        st = send_command(socket_path, {"cmd": "len"})
+        cleared = st.get("len") == 0
+    result = {"inserted": True, "sent": True, "composer_cleared": cleared}
+    if image_paths:
+        result["attached"] = len(image_paths)
+    return result
 
 
 def ensure_app(socket_path: Path, app_binary: Path, wait_s: float = 15.0) -> bool:
@@ -169,13 +245,16 @@ def dispatch_pending(bridge_root: Path, socket_path: Path, template=None, app_bi
             continue
         task_id = task.get("task_id") or f.stem
         try:
-            res = inject_task(socket_path, task_id, template=template, payload=task)
+            res = inject_task(socket_path, task_id, template=template, payload=task,
+                              bridge_root=root)
             marker.write_text(json.dumps(res), encoding="utf-8")
             count += 1
             log(f"prompt UI injecté pour {task_id} (composer vidé: {res.get('composer_cleared')})")
         except Exception as e:
             log(f"⚠ injection UI impossible pour {task_id}: {e}")
-            if app_binary and not ping(socket_path, timeout_s=1.0):
-                relaunch_if_mute(socket_path, app_binary)
-            break  # socket muette : inutile d'insister sur les suivantes ce cycle
+            if not ping(socket_path, timeout_s=1.0):
+                if app_binary:
+                    relaunch_if_mute(socket_path, app_binary)
+                break  # socket muette : inutile d'insister sur les suivantes ce cycle
+            continue
     return count

@@ -941,6 +941,8 @@ class Bridge:
             args = {k: v for k, v in args.items() if k != 'stream'}
         if name == 'reprise_delegate' and 'filePaths' in args:
             args = dict(args, filePaths=project_file_paths(self.root, args['filePaths']))
+        if name == 'reprise_delegate' and 'images' in args and args.get('backend') == 'metaai':
+            args = dict(args, images=metaai_bundle.validate_image_paths(self.root, args['images']))
         return_mode = args.get('return_mode', 'full')
         if name in INFERENCE_TOOLS:
             if return_mode not in ('full', 'receipt'):
@@ -1023,8 +1025,11 @@ class Bridge:
             matter = self._review_matter(clean, clean.get('backend'), mode)  # #675 : lue une fois
             by_issue = matter is not None and 'issue' in clean
             unanswered = matter['source'] if by_issue else None
+            evidence_files = (list(args.get('filePaths') or []) + list(args.get('images') or [])
+                              if isinstance(args.get('filePaths') or [], list) and isinstance(args.get('images') or [], list)
+                              and args.get('images') else args.get('filePaths'))
             payload['file_evidence'] = (matter['evidence'] if by_issue else
-                                        file_evidence(self.root, args.get('paths'), args.get('filePaths'))
+                                        file_evidence(self.root, args.get('paths'), evidence_files)
                                         if mode == 'expertise' else [])
             parent = args.get('parent_request_key')
             if name in ('reprise_followup', 'codex_followup') and parent is None:
@@ -1038,7 +1043,7 @@ class Bridge:
                                         (self.requests.scope, key)).fetchone()
                 if not known:
                     try:
-                        before_evidence = file_evidence(self.root, args.get('paths'), args.get('filePaths'))
+                        before_evidence = file_evidence(self.root, args.get('paths'), evidence_files)
                     except OSError as error:
                         raise ValueError('Implementation input unavailable; no request admitted') from error
             existing = self.requests.begin(key, payload, parent, owner=self.owner)
@@ -1099,7 +1104,7 @@ class Bridge:
                     result['review_source']['changed_during_review'] = True
             else:
                 try:
-                    changed = before_evidence != file_evidence(self.root, args.get('paths'), args.get('filePaths'))
+                    changed = before_evidence != file_evidence(self.root, args.get('paths'), evidence_files)
                 except (ValueError, OSError):
                     changed = True
             running = result.get('dispatch') == dsh_jobs.DISPATCH and result.get('status') == 'admitted'
@@ -1315,7 +1320,7 @@ class Bridge:
             allowed |= {'backend', 'model', 'mode', 'dsh_route', 'allow_non_private'}
             allowed |= {'autoclaw_route'}  # #321
         if name == 'reprise_delegate':
-            allowed |= {'kind', 'level', 'backend', 'model', 'chatId', 'filePaths', 'mode', 'issue', 'bundle', 'dsh_route'}
+            allowed |= {'kind', 'level', 'backend', 'model', 'chatId', 'filePaths', 'mode', 'issue', 'bundle', 'images', 'dsh_route'}
             allowed |= {'autoclaw_route'}  # #321
             allowed |= {'machine'}  # #770
             allowed |= {'allow_non_private'}  # #341 lot 4 : opt-in route non privée (Google AI Studio)
@@ -1368,6 +1373,8 @@ class Bridge:
                 raise ValueError('machine is only valid with backend remote-ssh')
             if 'bundle' in args:
                 raise ValueError('bundle is only valid with reprise_delegate backend metaai')
+            if 'images' in args:
+                raise ValueError('images is only valid with reprise_delegate backend metaai')
             return self._annotate_eligible(
                 {'status': 'no_admissible_route', 'automatic_fallback': False, 'dispatched': False,
                  'selected_chain': selected_chain,
@@ -1440,6 +1447,11 @@ class Bridge:
             if name != 'reprise_delegate' or backend != 'metaai':
                 raise ValueError('bundle is only valid with reprise_delegate backend metaai')
             metaai_bundle.validate_spec(args['bundle'])
+        if 'images' in args:
+            # #319 : pièces jointes image (PNG/JPEG/WebP) réservées au pont Meta AI.
+            if name != 'reprise_delegate' or backend != 'metaai':
+                raise ValueError('images is only valid with reprise_delegate backend metaai')
+            metaai_bundle.validate_image_paths(self.root, args['images'])
         question = args['question']
         if name == 'reprise_delegate':
             kind, level = args.get('kind'), args.get('level', 'standard')
@@ -1797,8 +1809,8 @@ class Bridge:
                        'level': args.get('level', 'standard'),
                        'request_key': self.requests.active_key}
             bundle, task_id = None, None
-            if 'bundle' in args:
-                # #318 : inbox/<task_id>/ publié (rename atomique) AVANT
+            if 'bundle' in args or 'images' in args:
+                # #318/#319 : inbox/<task_id>/ publié (rename atomique) AVANT
                 # l'enfilement et inbox/<task_id>.json ; tout refus survient
                 # avant qu'une tâche n'existe.
                 if self.metaai_inbox is None:
@@ -1806,12 +1818,19 @@ class Bridge:
                     raise ValueError("Répertoire inbox Meta AI non résolu (bridge_root) ; corrigez la connexion Reprise metaai.json avant de redéléguer.")
                 task_id = metaai_taskstore.new_task_id()
                 try:
-                    bundle = metaai_bundle.publish(self.root, args['bundle'], self.metaai_inbox, task_id)
+                    bundle = metaai_bundle.publish_bundle_and_images(
+                        self.root, args.get('bundle'), args.get('images'),
+                        self.metaai_inbox, task_id)
                 except Exception:
                     routing_events.finalize(self.db, event_id, 'dispatch_refused')
                     raise
-                payload['bundle'] = {key: bundle[key] for key in ('commit', 'dir', 'manifest', 'files', 'bytes', 'over_recommended_budget')}
-                payload['bundle_sha256'] = bundle['sha256']
+                if 'bundle' in args:
+                    payload['bundle'] = {key: bundle[key] for key in ('commit', 'dir', 'manifest', 'files', 'bytes', 'over_recommended_budget')}
+                    payload['bundle_sha256'] = bundle['sha256']
+                if 'images' in args:
+                    payload['images'] = bundle['images']
+                    payload['images_bytes'] = bundle['images_bytes']
+                    payload['images_sha256'] = bundle['images_sha256']
             task_id = self.metaai_tasks.enqueue('expert_delegate', payload, task_id=task_id)
             task = self.metaai_tasks.claim_next(task_id)
             if task is None:
@@ -1834,9 +1853,13 @@ class Bridge:
                       'dispatch': 'files_inbox',
                       'circuit': metaai_taskstore.CIRCUIT_DEMANDEUR,
                       'wait': 'wait_result jusqu a answered/failed (watcher metaaid)'}
-            if bundle is not None:
+            if bundle is not None and 'bundle' in args:
                 result['bundle_sha256'] = bundle['sha256']
                 result['bundle'] = payload['bundle']
+            if bundle is not None and 'images' in args:
+                result['images'] = payload['images']
+                result['images_bytes'] = payload['images_bytes']
+                result['images_sha256'] = payload['images_sha256']
             routing_events.finalize(self.db, event_id, 'dispatched')
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'dsh':

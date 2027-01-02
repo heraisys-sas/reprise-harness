@@ -9,16 +9,19 @@
 // chemin fourni à la compilation par metaai_reprise_build (runtime_paths), requêtes JSON newline :
 //   {"cmd":"dump"}                       → arbre des fenêtres/vues dans le log
 //   {"cmd":"insert","text":"..."}        → écrit le texte dans le NSTextView du composer
+//   {"cmd":"attach","paths":["/..."]}    → joint des images PNG/JPEG/WebP via NSDraggingInfo (pasteboard privé)
 // Réponse JSON sur la même connexion, puis fermeture.
 
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
+#import <fcntl.h>
 #import <libproc.h>
 #import <sys/socket.h>
 #import <sys/stat.h>
 #import <sys/un.h>
 #import <pwd.h>
 #import <signal.h>
+#import <unistd.h>
 
 static NSString *LogPath(void) {
     return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/reprise/metaai-reprise-dylib.log"];
@@ -78,6 +81,128 @@ static void collectViews(NSView *view, Class klass, NSMutableArray *out) {
     for (NSView *child in view.subviews) collectViews(child, klass, out);
 }
 
+static void collectDropViews(NSView *view, NSMutableArray *out) {
+    if (!view) return;
+    NSString *cls = NSStringFromClass([view class]);
+    if ([cls containsString:@"DraggingDestinationView"] &&
+        [view respondsToSelector:@selector(performDragOperation:)]) {
+        [out addObject:view];
+    }
+    for (NSView *child in view.subviews) collectDropViews(child, out);
+}
+
+static NSString *jsonReply(NSDictionary *dict) {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
+    if (!data) return @"{\"ok\":false,\"note\":\"erreur json\"}";
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+}
+
+static const off_t kMaxAttachBytes = 10 * 1024 * 1024;
+
+static BOOL isSupportedImageFile(NSString *path, NSString **reasonOut) {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0 || path.length > 4096) {
+        if (reasonOut) *reasonOut = @"chemin d'image vide ou invalide";
+        return NO;
+    }
+    if (![path hasPrefix:@"/"] ||
+        [path.pathComponents containsObject:@".."] ||
+        [path rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) {
+        if (reasonOut) *reasonOut = @"chemin d'image absolu normalisé requis";
+        return NO;
+    }
+    NSString *ext = path.pathExtension.lowercaseString;
+    if (![@[@"png", @"jpg", @"jpeg", @"webp"] containsObject:ext]) {
+        if (reasonOut) *reasonOut = @"extension image non supportée (png/jpg/jpeg/webp)";
+        return NO;
+    }
+    struct stat st;
+    if (lstat(path.fileSystemRepresentation, &st) != 0) {
+        if (reasonOut) *reasonOut = @"image introuvable";
+        return NO;
+    }
+    if (S_ISLNK(st.st_mode) || !S_ISREG(st.st_mode)) {
+        if (reasonOut) *reasonOut = @"lien symbolique ou fichier non régulier refusé";
+        return NO;
+    }
+    if (st.st_size <= 0 || st.st_size > kMaxAttachBytes) {
+        if (reasonOut) *reasonOut = @"taille d'image hors limite (1..10 Mio)";
+        return NO;
+    }
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) {
+        if (reasonOut) *reasonOut = @"impossible d'ouvrir l'image";
+        return NO;
+    }
+    unsigned char hdr[16];
+    ssize_t n = read(fd, hdr, sizeof(hdr));
+    close(fd);
+    BOOL magicOk = NO;
+    if ([ext isEqualToString:@"png"]) {
+        static const unsigned char kPngSig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+        magicOk = (n >= 16 && memcmp(hdr, kPngSig, 8) == 0 && memcmp(hdr + 12, "IHDR", 4) == 0);
+    } else if ([ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"]) {
+        magicOk = (n >= 3 && hdr[0] == 0xFF && hdr[1] == 0xD8 && hdr[2] == 0xFF);
+    } else if ([ext isEqualToString:@"webp"]) {
+        magicOk = (n >= 12 && memcmp(hdr, "RIFF", 4) == 0 && memcmp(hdr + 8, "WEBP", 4) == 0);
+    }
+    if (!magicOk) {
+        if (reasonOut) *reasonOut = @"signature binaire d'image invalide";
+        return NO;
+    }
+    return YES;
+}
+
+@interface RepriseDraggingInfo : NSObject <NSDraggingInfo>
+@property (nonatomic, strong) NSWindow *targetWindow;
+@property (nonatomic) NSPoint dragPoint;
+@property (nonatomic, strong) NSPasteboard *board;
+@property (nonatomic) NSInteger sequence;
+@property (nonatomic, copy) NSArray<NSURL *> *fileURLs;
+@end
+
+@implementation RepriseDraggingInfo
+@synthesize draggingFormation = _draggingFormation;
+@synthesize animatesToDestination = _animatesToDestination;
+@synthesize numberOfValidItemsForDrop = _numberOfValidItemsForDrop;
+@synthesize springLoadingHighlight = _springLoadingHighlight;
+
+- (NSWindow *)draggingDestinationWindow { return self.targetWindow; }
+- (NSDragOperation)draggingSourceOperationMask { return NSDragOperationCopy; }
+- (NSPoint)draggingLocation { return self.dragPoint; }
+- (NSPoint)draggedImageLocation { return self.dragPoint; }
+- (NSImage *)draggedImage { return nil; }
+- (NSPasteboard *)draggingPasteboard { return self.board; }
+- (id)draggingSource { return nil; }
+- (NSInteger)draggingSequenceNumber { return self.sequence; }
+- (void)slideDraggedImageTo:(NSPoint)screenPoint { (void)screenPoint; }
+- (NSArray<NSString *> *)namesOfPromisedFilesDroppedAtDestination:(NSURL *)dropDestination {
+    (void)dropDestination;
+    return nil;
+}
+- (void)resetSpringLoading {}
+- (void)enumerateDraggingItemsWithOptions:(NSDraggingItemEnumerationOptions)enumOpts
+                                  forView:(NSView *)view
+                                  classes:(NSArray<Class> *)classArray
+                            searchOptions:(NSDictionary<NSPasteboardReadingOptionKey, id> *)searchOptions
+                               usingBlock:(void (^)(NSDraggingItem *, NSInteger, BOOL *))block {
+    (void)enumOpts; (void)view; (void)searchOptions;
+    if (!block) return;
+    BOOL wantsURL = NO;
+    for (Class c in classArray) {
+        if (c == [NSURL class] || [NSURL isSubclassOfClass:c]) { wantsURL = YES; break; }
+    }
+    if (!wantsURL && classArray.count > 0) return;
+    NSInteger idx = 0;
+    for (NSURL *url in self.fileURLs) {
+        BOOL stop = NO;
+        NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:url];
+        [item setDraggingFrame:NSMakeRect(self.dragPoint.x, self.dragPoint.y, 1, 1) contents:nil];
+        block(item, idx++, &stop);
+        if (stop) break;
+    }
+}
+@end
+
 static NSString *expandPath(NSString *p) {
     if (![p hasPrefix:@"~"]) return p;
     return [NSHomeDirectory() stringByAppendingPathComponent:[p substringFromIndex:1]];
@@ -98,6 +223,13 @@ static void dumpWindows(void) {
         for (NSTextView *tv in textViews) {
             mlog(@"  TV %@ | frame=%@ | editable=%d | len=%lu", NSStringFromClass([tv class]),
                  NSStringFromRect(tv.frame), tv.isEditable, (unsigned long)tv.string.length);
+        }
+        NSMutableArray *dropViews = [NSMutableArray array];
+        collectDropViews(win.contentView, dropViews);
+        mlog(@"DROPVIEWS: %lu", (unsigned long)dropViews.count);
+        for (NSView *dv in dropViews) {
+            mlog(@"  DV %@ | frame=%@ | hidden=%d", NSStringFromClass([dv class]),
+                 NSStringFromRect(dv.frame), dv.isHiddenOrHasHiddenAncestor);
         }
     }
     mlog(@"=== DUMP fin ===");
@@ -170,6 +302,114 @@ static BOOL composerSend(void) {
     return NO;
 }
 
+static BOOL composerAttach(NSArray *rawPaths, NSString **methodOut, NSString **errorOut) {
+    if (![rawPaths isKindOfClass:[NSArray class]] || rawPaths.count == 0 || rawPaths.count > 10) {
+        if (errorOut) *errorOut = @"paths : 1 à 10 chemins d'image requis";
+        return NO;
+    }
+    NSMutableArray<NSURL *> *urls = [NSMutableArray arrayWithCapacity:rawPaths.count];
+    for (id item in rawPaths) {
+        NSString *err = nil;
+        if (!isSupportedImageFile(item, &err)) {
+            if (errorOut) *errorOut = err ?: @"image invalide";
+            return NO;
+        }
+        [urls addObject:[NSURL fileURLWithPath:(NSString *)item isDirectory:NO]];
+    }
+    NSMutableArray *windows = [NSMutableArray array];
+    NSWindow *key = NSApp.keyWindow;
+    NSWindow *main = NSApp.mainWindow;
+    if (key) [windows addObject:key];
+    if (main && main != key) [windows addObject:main];
+    for (NSWindow *w in NSApp.windows) if (w != key && w != main) [windows addObject:w];
+
+    static NSInteger seqCounter = 1;
+    // Pasteboard privé : ne touche jamais NSPasteboard.generalPasteboard de l'utilisateur.
+    NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+    [pb clearContents];
+    BOOL wrote = [pb writeObjects:urls];
+    if (!wrote) {
+        [pb releaseGlobally];
+        if (errorOut) *errorOut = @"écriture pasteboard privé échouée";
+        return NO;
+    }
+    BOOL attached = NO;
+    NSString *usedMethod = nil;
+    for (NSWindow *win in windows) {
+        if (!win.contentView) continue;
+        NSMutableArray *dropViews = [NSMutableArray array];
+        collectDropViews(win.contentView, dropViews);
+        if (dropViews.count == 0) continue;
+        [dropViews sortUsingComparator:^NSComparisonResult(NSView *a, NSView *b) {
+            BOOL hostA = [NSStringFromClass([a class]) containsString:@"AppKitPlatformViewHost"];
+            BOOL hostB = [NSStringFromClass([b class]) containsString:@"AppKitPlatformViewHost"];
+            if (hostA != hostB) return hostA ? NSOrderedDescending : NSOrderedAscending;
+            CGFloat areaA = a.frame.size.width * a.frame.size.height;
+            CGFloat areaB = b.frame.size.width * b.frame.size.height;
+            if (areaA < areaB) return NSOrderedAscending;
+            if (areaA > areaB) return NSOrderedDescending;
+            return NSOrderedSame;
+        }];
+        [win makeKeyAndOrderFront:nil];
+        for (NSView *dv in dropViews) {
+            if (dv.isHiddenOrHasHiddenAncestor) continue;
+            NSPoint mid = NSMakePoint(NSMidX(dv.bounds), NSMidY(dv.bounds));
+            NSPoint winPt = [dv convertPoint:mid toView:nil];
+            RepriseDraggingInfo *info = [[RepriseDraggingInfo alloc] init];
+            info.targetWindow = win;
+            info.dragPoint = winPt;
+            info.board = pb;
+            info.sequence = seqCounter++;
+            info.fileURLs = urls;
+            info.numberOfValidItemsForDrop = (NSInteger)urls.count;
+            info.draggingFormation = NSDraggingFormationDefault;
+            NSDragOperation op = NSDragOperationCopy;
+            if ([dv respondsToSelector:@selector(draggingEntered:)]) {
+                op = [dv draggingEntered:info];
+            }
+            if (op == NSDragOperationNone) {
+                if ([dv respondsToSelector:@selector(draggingExited:)]) {
+                    [dv draggingExited:info];
+                }
+                continue;
+            }
+            BOOL prepared = YES;
+            if ([dv respondsToSelector:@selector(prepareForDragOperation:)]) {
+                prepared = [dv prepareForDragOperation:info];
+            }
+            if (!prepared) {
+                if ([dv respondsToSelector:@selector(draggingExited:)]) {
+                    [dv draggingExited:info];
+                }
+                continue;
+            }
+            BOOL done = [dv performDragOperation:info];
+            if (done) {
+                if ([dv respondsToSelector:@selector(concludeDragOperation:)]) {
+                    [dv concludeDragOperation:info];
+                }
+                CGFloat area = dv.frame.size.width * dv.frame.size.height;
+                usedMethod = (area < 200000.0) ? @"drag_composer" : @"drag_window";
+                attached = YES;
+                mlog(@"attach: OK (%lu images) via %@ (area=%.0f)", (unsigned long)urls.count,
+                     usedMethod, area);
+                break;
+            } else if ([dv respondsToSelector:@selector(draggingExited:)]) {
+                [dv draggingExited:info];
+            }
+        }
+        if (attached) break;
+    }
+    [pb releaseGlobally];
+    if (!attached) {
+        if (errorOut) *errorOut = @"aucune zone de dépôt n'a accepté les images";
+        mlog(@"attach: refus (%lu images)", (unsigned long)urls.count);
+        return NO;
+    }
+    if (methodOut) *methodOut = usedMethod;
+    return YES;
+}
+
 static void handlePayload(NSDictionary *payload, NSFileHandle *client) {
     NSString *cmd = payload[@"cmd"] ?: @"";
     mlog(@"cmd reçue: %@", cmd);
@@ -180,6 +420,20 @@ static void handlePayload(NSDictionary *payload, NSFileHandle *client) {
     } else if ([cmd isEqualToString:@"insert"]) {
         BOOL ok = composerInsert(payload[@"text"] ?: @"");
         reply = ok ? @"{\"ok\":true}" : @"{\"ok\":false,\"note\":\"aucun composer\"}";
+    } else if ([cmd isEqualToString:@"attach"]) {
+        id raw = payload[@"paths"];
+        if (!raw && [payload[@"path"] isKindOfClass:[NSString class]]) {
+            raw = @[payload[@"path"]];
+        }
+        NSString *method = nil;
+        NSString *err = nil;
+        BOOL ok = composerAttach(raw, &method, &err);
+        if (ok) {
+            NSUInteger count = [raw isKindOfClass:[NSArray class]] ? ((NSArray *)raw).count : 0;
+            reply = jsonReply(@{@"ok": @YES, @"attached": @(count), @"method": method ?: @"drag"});
+        } else {
+            reply = jsonReply(@{@"ok": @NO, @"note": err ?: @"attach échoué"});
+        }
     } else if ([cmd isEqualToString:@"send"]) {
         BOOL ok = composerSend();
         reply = ok ? @"{\"ok\":true,\"note\":\"insertNewline passé au délégué\"}"
@@ -190,7 +444,7 @@ static void handlePayload(NSDictionary *payload, NSFileHandle *client) {
     } else if ([cmd isEqualToString:@"ping"]) {
         reply = [NSString stringWithFormat:@"{\"ok\":true,\"pid\":%d}", (int)getpid()];
     } else {
-        reply = @"{\"ok\":false,\"note\":\"cmd inconnue (dump|insert|ping)\"}";
+        reply = @"{\"ok\":false,\"note\":\"cmd inconnue (dump|insert|attach|send|len|ping)\"}";
     }
     [client writeData:[(NSString *)[reply stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]];
 }

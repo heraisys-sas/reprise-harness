@@ -279,7 +279,7 @@ class BundlePromptTests(unittest.TestCase):
             (root / 'inbox' / 'tache-9').mkdir()
             prompts = []
 
-            def fake(socket_path, task_id, template=None, payload=None):
+            def fake(socket_path, task_id, template=None, payload=None, bridge_root=None):
                 prompts.append(uid.build_prompt(task_id, payload=payload, template=template))
                 return {'composer_cleared': True}
 
@@ -289,10 +289,11 @@ class BundlePromptTests(unittest.TestCase):
             self.assertIn('inbox/tache-9/', prompts[0])
 
     def test_consignes_mention_bundle_folder(self):
-        self.assertEqual(mts.CONSIGNES_VERSION, '3')
+        self.assertEqual(mts.CONSIGNES_VERSION, '4')
         self.assertIn('inbox/<task_id>/', mts.CONSIGNES_ECHANGE)
         self.assertIn('MANIFEST.txt', mts.CONSIGNES_ECHANGE)
         self.assertIn('chemin:ligne', mts.CONSIGNES_ECHANGE)
+        self.assertIn('`images`', mts.CONSIGNES_ECHANGE)
 
 
 class BundleLifecycleTests(unittest.TestCase):
@@ -451,6 +452,114 @@ class BundleLifecycleTests(unittest.TestCase):
         self.assertEqual(metaaid.maybe_purge(self.root, {'purge_retention_days': 30, 'purge_interval_s': 60},
                                              None, monotonic_now=50), 50)
         self.assertTrue((outside / 'keep.txt').exists())
+
+
+class ImageAttachmentTests(unittest.TestCase):
+    """#319 : validation stricte et publication atomique des images Meta AI."""
+
+    _MIN_PNG = b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00'
+    _MIN_JPEG = b'\xff\xd8\xff\xe0\x00\x10JFIF\x00'
+    _MIN_WEBP = b'RIFF\x12\x00\x00\x00WEBPVP8 '
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        base = Path(self.temp.name).resolve()
+        self.repo = base / 'repo'
+        self.repo.mkdir()
+        git(self.repo, 'init', '-q')
+        (self.repo / 'src').mkdir()
+        (self.repo / 'src' / 'a.py').write_text('print("a")\n')
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-q', '-m', 'init')
+        self.commit = git(self.repo, 'rev-parse', 'HEAD')
+        self.bridge_root = base / 'bridge'
+        self.inbox = self.bridge_root / 'inbox'
+        self.bridge = Bridge(str(self.repo), {}, base / 'state')
+        self.bridge.program = 'codex'
+        self.addCleanup(self.bridge.close)
+        self.bridge.metaai_values = {'enabled': True, 'taskstore': str(base / 'tasks.sqlite'),
+                                     'bridge_root': str(self.bridge_root)}
+        self.bridge.metaai_tasks = TaskStore(str(base / 'tasks.sqlite'))
+        self.bridge.metaai_inbox = self.inbox
+        self.addCleanup(self._close)
+
+    def _close(self):
+        store, self.bridge.metaai_tasks = self.bridge.metaai_tasks, None
+        if store is not None:
+            store._conn.close()
+
+    def _write(self, name, data):
+        p = self.repo / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        return name
+
+    def test_images_only_published_with_manifest_and_receipt(self):
+        self._write('shots/templates.png', self._MIN_PNG)
+        self._write('shots/photo.jpg', self._MIN_JPEG)
+        self._write('shots/card.webp', self._MIN_WEBP)
+        res = self.bridge.call('reprise_delegate', {
+            'request_key': str(uuid.uuid4()), 'question': 'Revue visuelle', 'kind': 'review',
+            'backend': 'metaai', 'images': ['shots/templates.png', 'shots/photo.jpg', 'shots/card.webp']})
+        self.assertEqual(res['status'], 'admitted')
+        self.assertEqual(len(res['images']), 3)
+        self.assertNotIn('bundle', res)
+        folder = self.inbox / res['task_id']
+        manifest = (folder / 'MANIFEST.txt').read_text(encoding='utf-8').splitlines()
+        self.assertEqual(manifest[0], 'images: 3')
+        for idx, meta in enumerate(res['images'], 1):
+            disk = (folder / meta['name']).read_bytes()
+            self.assertEqual(hashlib.sha256(disk).hexdigest(), meta['sha256'])
+            self.assertEqual(manifest[idx], '%s %s' % (meta['sha256'], meta['name']))
+        mat = json.loads((self.inbox / (res['task_id'] + '.json')).read_text(encoding='utf-8'))
+        self.assertEqual(mat['images_sha256'], res['images_sha256'])
+        self.assertEqual(mat['consignes']['version'], '4')
+
+    def test_bundle_and_images_combined_atomically(self):
+        self._write('shots/ui.png', self._MIN_PNG)
+        res = self.bridge.call('reprise_delegate', {
+            'request_key': str(uuid.uuid4()), 'question': 'Revue code + UI', 'kind': 'review',
+            'backend': 'metaai', 'bundle': {'commit': self.commit, 'paths': ['src']},
+            'images': ['shots/ui.png']})
+        self.assertEqual(res['status'], 'admitted')
+        self.assertEqual(res['bundle']['files'], 1)
+        self.assertEqual(len(res['images']), 1)
+        folder = self.inbox / res['task_id']
+        lines = (folder / 'MANIFEST.txt').read_text(encoding='utf-8').splitlines()
+        self.assertEqual(lines[0], 'commit: ' + self.commit)
+        self.assertEqual(lines[1], 'images: 1')
+        self.assertTrue(any(line.endswith(' src/a.py') for line in lines))
+        self.assertTrue(any(line.endswith(' images/01-ui.png') for line in lines))
+
+    def test_refuses_bad_magic_ext_symlink_outside_oversize_and_other_backend(self):
+        self._write('shots/fake.png', b'not a png at all')
+        self._write('shots/doc.txt', b'hello world')
+        self._write('shots/ok.png', self._MIN_PNG)
+        self._write('shots/.env.png', self._MIN_PNG)
+        ext = self.repo.parent / 'ext.png'
+        ext.write_bytes(self._MIN_PNG)
+        os.symlink(str(ext), str(self.repo / 'shots' / 'link.png'))
+        cases = [
+            (['shots/fake.png'], 'signature binaire'),
+            (['shots/doc.txt'], 'extension image'),
+            (['shots/link.png'], 'lien symbolique'),
+            (['../ext.png'], 'sous project_root'),
+            (['shots/.env.png'], 'sensible'),
+            ([], '1 à 10'),
+        ]
+        for imgs, pattern in cases:
+            with self.assertRaisesRegex(ValueError, pattern):
+                self.bridge.call('reprise_delegate', {
+                    'request_key': str(uuid.uuid4()), 'question': 'q', 'kind': 'review',
+                    'backend': 'metaai', 'images': imgs})
+        with self.assertRaisesRegex(ValueError, 'only valid with reprise_delegate backend metaai'):
+            self.bridge.call('reprise_delegate', {
+                'request_key': str(uuid.uuid4()), 'question': 'q', 'kind': 'review',
+                'backend': 'codex', 'images': ['shots/ok.png']})
+        with self.assertRaisesRegex(metaai_bundle.BundleRefused, '10 Mio'):
+            metaai_bundle.validate_image_bytes('huge.png', self._MIN_PNG + b'x' * metaai_bundle.MAX_IMAGE_BYTES)
+        self.assertEqual(self.bridge.metaai_tasks.list_tasks(), [])
 
 
 if __name__ == '__main__':
