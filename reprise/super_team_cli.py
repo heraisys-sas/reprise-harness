@@ -17,11 +17,13 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
 from pathlib import Path
 import sys
 
 import operator_presence
 import secret_patterns
+import super_team_dispatch
 import super_team_lanes
 import super_team_model
 import super_team_runner
@@ -122,6 +124,20 @@ def _build_parser():
     sv = sub.add_parser('signoff-verify', help='vérifier un operator_signoff contre expected-sha256 (exit 1 si invalide)')
     sv.add_argument('--input', default='-')
     sv.add_argument('--expected-sha256', required=True)
+
+    for exec_name, exec_help in (
+        ('execute-panel', 'exécuter un review_panel en parallèle (préflight G1 strict, #886)'),
+        ('execute-council', 'exécuter un council anonyme + blind_vote en parallèle (#886)'),
+        ('execute-lanes', 'exécuter des couloirs disjoints en parallèle + contrôle post-tour (#886)'),
+    ):
+        ex = sub.add_parser(exec_name, help=exec_help)
+        ex.add_argument('--project-id', help='projet suivi (obligatoire hors --dry-run)')
+        ex.add_argument('--profile', help='profil Harness autorisant la voie opérateur (#441)')
+        ex.add_argument('--home', default=os.environ.get('DSH_HOME') or str(Path.home() / '.dsh'))
+        ex.add_argument('--input', default='-', help='fichier JSON ou - (stdin)')
+        ex.add_argument('--dry-run', action='store_true', help='préflight G1 et planification seule, aucune inférence')
+        ex.add_argument('--run-id', help='suffixe unique de request_key pour cette exécution')
+        ex.add_argument('--wait-seconds', type=int, default=180)
 
     return parser
 
@@ -290,6 +306,69 @@ def _dispatch(args):
         record = _read_json(args.input)
         ok, errors = super_team_ship.verify_operator_signoff(record, expected_target_sha256=args.expected_sha256)
         return _emit({'ok': ok, 'errors': errors}, 0 if ok else 1)
+
+    if cmd in ('execute-panel', 'execute-council', 'execute-lanes'):
+        data = _require_object(_read_json(args.input))
+        dispatcher = None
+        target_dir = None
+        workspace_kind = 'folder'
+        if not args.dry_run:
+            if not args.project_id:
+                raise ValueError('--project-id requis hors --dry-run')
+            import app_paths
+            import operator_delegate
+            from project_registry import ProjectRegistry
+            state = app_paths.state_directory(Path(__file__).resolve().parent)
+            with ProjectRegistry(state, read_only=True) as registry:
+                project = registry.get(args.project_id)
+            if project is None:
+                raise ValueError('Unknown project')
+            workspace_kind = project.get('workspace_kind') or 'git'
+            target_dir = project['root_path']
+            profile = args.profile
+            if not profile:
+                found = operator_delegate.profiles(args.home)
+                if len(found) == 1:
+                    profile = found[0]['profile']
+                elif any(item['profile'] == 'desktop' for item in found):
+                    profile = 'desktop'
+                else:
+                    raise ValueError('--profile requis (plusieurs ou aucun profil Harness trouvé)')
+            grant = operator_delegate.grants(operator_delegate.load_manifest(args.home, profile))
+            dispatcher = super_team_dispatch.make_operator_dispatcher(
+                project['root_path'], grant, run_id=args.run_id, wait_seconds=args.wait_seconds)
+        if cmd == 'execute-panel':
+            result = super_team_dispatch.execute_panel(
+                data.get('panel_spec'), data.get('assignments'), data.get('operator_request_verbatim'),
+                dispatcher=dispatcher,
+                acceptance_criteria=data.get('acceptance_criteria', ()),
+                artifacts=data.get('artifacts', ()),
+                prior_stage_refs=data.get('prior_stage_refs', ()),
+                cycle=data.get('cycle', 1),
+                seen_thread_ids=data.get('seen_thread_ids', ()),
+                dry_run=args.dry_run,
+            )
+        elif cmd == 'execute-council':
+            result = super_team_dispatch.execute_council(
+                data.get('assignments'), data.get('operator_request_verbatim'),
+                seed=data.get('seed'), dispatcher=dispatcher,
+                acceptance_criteria=data.get('acceptance_criteria', ()),
+                artifacts=data.get('artifacts', ()),
+                prior_stage_refs=data.get('prior_stage_refs', ()),
+                dry_run=args.dry_run,
+            )
+        else:
+            result = super_team_dispatch.execute_lanes(
+                data.get('lane_specs'), data.get('assignments'), data.get('operator_request_verbatim'),
+                target_dir=target_dir, workspace_kind=workspace_kind, dispatcher=dispatcher,
+                acceptance_criteria=data.get('acceptance_criteria', ()),
+                artifacts=data.get('artifacts', ()),
+                prior_stage_refs=data.get('prior_stage_refs', ()),
+                prohibited=data.get('prohibited', ()),
+                dry_run=args.dry_run,
+            )
+        exit_code = 1 if result.get('status') in ('refused', 'failed') else 0
+        return _emit(result, exit_code)
 
     raise ValueError('commande inconnue')
 

@@ -960,7 +960,7 @@ struct WorkflowEditor: View {
                                     Text("Les phases du projet seront aussi remplacées par celles de « Lancement produit » (3 phases).")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
-                                Text("Les modes conseil / couloirs / panel sont conservés et affichés ; leur exécution parallèle automatique reste suivie sur #653.")
+                                Text("Les modes conseil / couloirs / panel sont conservés et peuvent être lancés en parallèle depuis Projets › Rôles (préflight G1 strict, prévisualisation à blanc disponible).")
                                     .font(.caption2).foregroundStyle(.secondary)
                             }
                         }
@@ -1729,6 +1729,294 @@ struct RankingsPanel: View {
             let result = await RepriseCLI.run(args)
             busy = false
             if result["status"] as? String == "ok" { load(); onChanged() } else { message = (editorFailure(result), .problem) }
+        }
+    }
+}
+
+// MARK: - Exécution parallèle Super Team (#886)
+
+struct SuperTeamAssignmentDraft: Identifiable {
+    let id = UUID()
+    var role: String
+    var harness: String
+    var lanePaths: String = ""  // utilisé pour execution_mode == "lanes"
+}
+
+struct SuperTeamRunSheet: View {
+    var projectID: String
+    var step: [String: Any]
+    var onClose: () -> Void
+
+    @State private var profiles: [String] = []
+    @State private var profile = ""
+    @State private var availableHarnesses: [String] = ["metaai", "chatgpt", "claude-desktop", "claude-code", "codex", "dsh", "autoclaw"]
+    @State private var assignments: [SuperTeamAssignmentDraft] = []
+    @State private var prompt = ""
+    @State private var criteria = ""
+    @State private var busy = false
+    @State private var result: [String: Any]?
+    @State private var error: String?
+    @State private var stopHandle = RepriseProcess.StopHandle()
+
+    private var mode: String { step["execution_mode"] as? String ?? "review_panel" }
+    private var stepName: String { step["name"] as? String ?? step["id"] as? String ?? mode }
+    private var shipPolicy: String { step["ship_policy"] as? String ?? "no_blocker" }
+    private var maxCycles: Int { min(3, max(1, step["max_cycles"] as? Int ?? 3)) }
+    private var hasDuplicateRoles: Bool {
+        let keys = assignments.map { $0.role.trimmingCharacters(in: .whitespaces) }
+        return keys.contains("") || Set(keys).count != keys.count
+    }
+
+    private var cliSubcommand: String {
+        switch mode {
+        case "council": return "execute-council"
+        case "lanes": return "execute-lanes"
+        default: return "execute-panel"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            EditorHeader(
+                title: "Lancer « \(stepName) » (\(StepMetaLabels.executionMode(mode)))",
+                subtitle: "Préflight G1 strict (seules les routes gratuites/incluses sont admises en parallèle, zéro repli payant)."
+            )
+            ScrollView {
+                Form {
+                    Section("Paramètres") {
+                        Picker("Profil Harness", selection: $profile) {
+                            if profiles.isEmpty { Text("Aucun profil trouvé").tag("") }
+                            ForEach(profiles, id: \.self) { Text($0).tag($0) }
+                        }
+                        TextField("Demande opérateur (verbatim)", text: $prompt, axis: .vertical).lineLimit(3...6)
+                        TextField("Critères d'acceptation (1 par ligne, optionnel)", text: $criteria, axis: .vertical).lineLimit(1...4)
+                    }
+                    Section(mode == "lanes" ? "Couloirs disjoints" : "Participants") {
+                        ForEach($assignments) { $item in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 8) {
+                                    TextField(mode == "lanes" ? "Couloir" : "Rôle", text: $item.role).frame(width: 150)
+                                    Picker("Backend", selection: $item.harness) {
+                                        ForEach(availableHarnesses, id: \.self) { Text($0).tag($0) }
+                                    }
+                                    .labelsHidden().frame(width: 160)
+                                    Button(role: .destructive) { assignments.removeAll { $0.id == item.id } } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .disabled(assignments.count <= (mode == "review_panel" ? 3 : 2))
+                                    .accessibilityLabel("Retirer \(item.role)")
+                                }
+                                if mode == "lanes" {
+                                    TextField("Chemins autorisés (ex. identite/**, séparés par virgules)", text: $item.lanePaths)
+                                        .font(.caption.monospaced())
+                                }
+                            }
+                        }
+                        Button(mode == "lanes" ? "Ajouter un couloir" : "Ajouter un rôle") {
+                            let idx = assignments.count + 1
+                            let defaultRole = mode == "lanes" ? "couloir-\(idx)" : "role-\(idx)"
+                            let defaultPaths = mode == "lanes" ? "\(defaultRole)/**" : ""
+                            assignments.append(SuperTeamAssignmentDraft(role: defaultRole, harness: "metaai", lanePaths: defaultPaths))
+                        }
+                        .disabled(mode == "review_panel" && assignments.count >= 4)
+                    }
+                }
+                .formStyle(.grouped)
+
+                if let error {
+                    Label(error, systemImage: StatusTone.problem.symbol)
+                        .foregroundStyle(StatusTone.problem.color)
+                        .textSelection(.enabled)
+                        .padding(.top, 6)
+                }
+                if let result {
+                    runResultView(result).padding(.top, 8)
+                }
+            }
+            WrappingHStack(spacing: 8, lineSpacing: 6) {
+                if busy {
+                    ProgressView().controlSize(.small)
+                    Button("Arrêter l'attente", role: .destructive) { stopHandle.stop() }
+                        .help("Coupe le processus CLI local : les tours déjà admis côté Bridge peuvent continuer.")
+                }
+                Spacer()
+                Button("Prévisualiser (à blanc)") { run(dryRun: true) }
+                    .disabled(busy || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasDuplicateRoles)
+                Button("Lancer en parallèle") { run(dryRun: false) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy || profile.isEmpty || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasDuplicateRoles)
+                Button("Fermer", role: .cancel) { onClose() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            if hasDuplicateRoles {
+                Label("Chaque participant ou couloir doit avoir un identifiant unique.", systemImage: StatusTone.attention.symbol)
+                    .font(.caption).foregroundStyle(StatusTone.attention.color)
+            }
+            if busy {
+                Text("« Arrêter l'attente » coupe uniquement la commande locale : les tours déjà admis côté Bridge peuvent continuer jusqu'à leur échéance.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding(Layout.cardPadding)
+        .frame(minWidth: 740, idealWidth: 800, minHeight: 540, idealHeight: 680)
+        .task { await bootstrap() }
+    }
+
+    @ViewBuilder private func runResultView(_ res: [String: Any]) -> some View {
+        let dryRun = res["dry_run"] as? Bool == true
+        let status = res["status"] as? String ?? "?"
+        let preflight = res["preflight"] as? [String: Any] ?? [:]
+        let report = res["report"] as? [String: Any]
+        let tally = res["tally"] as? [String: Any]
+        Surface {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(dryRun ? "Prévisualisation (à blanc)" : "Résultat scellé").font(.headline)
+                    Spacer()
+                    StatusBadge(
+                        label: status == "ok" ? "OK" : status == "refused" ? "Refusé (G1/plan)" : status,
+                        tone: status == "ok" ? .ok : (status == "completed" ? .attention : .problem),
+                        context: "Exécution",
+                        showsSymbol: true
+                    )
+                }
+                if let entries = preflight["entries"] as? [[String: Any]] {
+                    WrappingHStack(spacing: 6, lineSpacing: 4) {
+                        ForEach(Array(entries.enumerated()), id: \.offset) { _, e in
+                            let eligible = e["eligible"] as? Bool == true
+                            StatusBadge(
+                                label: "\(e["role"] as? String ?? "?") · \(e["harness"] as? String ?? "?") (\(e["billing"] as? String ?? "?"))",
+                                tone: eligible ? .ok : .problem,
+                                context: "G1",
+                                showsSymbol: true
+                            )
+                        }
+                    }
+                }
+                if let report {
+                    if let sha = report["report_sha256"] as? String {
+                        Text("report_sha256 : \(sha)").font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                    if let decision = report["decision"] as? String {
+                        Text("Décision : \(decision)").font(.callout.weight(.medium))
+                    }
+                    if let blockers = report["blockers"] as? [[String: Any]], !blockers.isEmpty {
+                        Text("Bloquants (\(blockers.count)) :").font(.caption.weight(.semibold)).foregroundStyle(StatusTone.problem.color)
+                        ForEach(Array(blockers.enumerated()), id: \.offset) { _, b in
+                            Text("• [\(b["role"] as? String ?? "?")] \(b["summary"] as? String ?? "")").font(.caption)
+                        }
+                    }
+                }
+                if let tally {
+                    if let sha = tally["tally_sha256"] as? String {
+                        Text("tally_sha256 : \(sha)").font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                    let winner = tally["winner"] as? String
+                    Text(winner.map { "Vainqueur du vote anonyme : \($0)" } ?? "Égalité — escalade opérateur")
+                        .font(.callout.weight(.medium))
+                }
+                DisclosureGroup("Détail JSON") {
+                    ScrollView {
+                        Text(jsonText(res)).font(.caption.monospaced()).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 200)
+                }
+                .font(.caption)
+            }
+        }
+    }
+
+    private func bootstrap() async {
+        async let profRes = RepriseCLI.run(["delegate-profiles"])
+        async let schemaRes = EditorSchema.load()
+        let (profData, schema) = await (profRes, schemaRes)
+        if let rows = profData["profiles"] as? [[String: Any]] {
+            profiles = rows.compactMap { $0["profile"] as? String }
+            if profile.isEmpty { profile = profiles.contains("desktop") ? "desktop" : (profiles.first ?? "") }
+        }
+        if let schema, !schema.backends.isEmpty {
+            availableHarnesses = schema.backends
+        }
+        let defaultRoles: [String] = {
+            if let domainRoles = step["domain_roles"] as? [String], !domainRoles.isEmpty { return domainRoles }
+            if let roles = step["roles"] as? [String], !roles.isEmpty { return roles }
+            return mode == "review_panel" ? ["correction", "securite", "tests"] : ["architecte", "relecteur"]
+        }()
+        let cycle = ["metaai", "chatgpt", "claude-desktop", "claude-code"]
+        var seeded = defaultRoles.enumerated().map { idx, role in
+            SuperTeamAssignmentDraft(
+                role: role,
+                harness: cycle[idx % cycle.count],
+                lanePaths: mode == "lanes" ? "\(role)/**" : ""
+            )
+        }
+        if mode == "review_panel" {
+            let extras = ["correction", "securite", "maintenabilite", "tests"]
+            for extra in extras where seeded.count < 3 && !seeded.contains(where: { $0.role == extra }) {
+                seeded.append(SuperTeamAssignmentDraft(role: extra, harness: cycle[seeded.count % cycle.count]))
+            }
+        } else if seeded.count < 2 {
+            let fallbackRole = mode == "lanes" ? "couloir-2" : "contre-proposition"
+            seeded.append(SuperTeamAssignmentDraft(
+                role: fallbackRole, harness: "chatgpt",
+                lanePaths: mode == "lanes" ? "\(fallbackRole)/**" : ""
+            ))
+        }
+        assignments = seeded
+    }
+
+    private func buildPayload() -> [String: Any] {
+        let crit = criteria.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        var payload: [String: Any] = [
+            "operator_request_verbatim": prompt,
+            "acceptance_criteria": crit,
+        ]
+        if mode == "lanes" {
+            payload["lane_specs"] = assignments.map { item in
+                let paths = item.lanePaths.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                return ["lane": item.role, "role": "worker", "paths": paths.isEmpty ? ["\(item.role)/**"] : paths]
+            }
+            payload["assignments"] = assignments.map { ["lane": $0.role, "harness": $0.harness] }
+        } else if mode == "council" {
+            payload["assignments"] = assignments.map { ["role": $0.role, "harness": $0.harness] }
+        } else {
+            payload["panel_spec"] = [
+                "roles": assignments.map(\.role),
+                "fresh_context": true,
+                "ship_policy": shipPolicy,
+                "max_cycles": maxCycles,
+            ]
+            payload["assignments"] = assignments.map { ["role": $0.role, "harness": $0.harness] }
+            payload["cycle"] = 1
+        }
+        return payload
+    }
+
+    private func run(dryRun: Bool) {
+        guard !busy else { return }
+        busy = true; error = nil; result = nil
+        stopHandle = RepriseProcess.StopHandle()
+        let currentHandle = stopHandle
+        var args = ["super-team", cliSubcommand, "--input", "-"]
+        if dryRun {
+            args.append("--dry-run")
+        } else {
+            args += ["--project-id", projectID, "--profile", profile, "--wait-seconds", "180"]
+        }
+        let payload = buildPayload()
+        let requestArgs = args
+        Task {
+            let res = await RepriseCLI.run(requestArgs, timeout: dryRun ? 30 : 420, input: payload,
+                                           timeoutMessage: "Attente locale interrompue (délai ou arrêt) : les tours déjà admis côté Bridge peuvent encore se terminer.",
+                                           handle: currentHandle)
+            busy = false
+            if res["status"] as? String == "ok" || res["report"] != nil || res["tally"] != nil || res["preflight"] != nil {
+                result = res
+            } else {
+                error = editorFailure(res)
+            }
         }
     }
 }
