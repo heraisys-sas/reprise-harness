@@ -539,6 +539,7 @@ struct PhasesView: View {
     @State private var loadDiagnostic: String?
     @State private var phase: String?
     @State private var editing = false
+    @State private var runningStep: [String: Any]?
     @State private var names: [String: String] = [:]  // persona → nom lisible
     @State private var modifiedPersonas: Set<String> = []
     @State private var routeSummaries: [String: [String: Any]] = [:]
@@ -574,6 +575,14 @@ struct PhasesView: View {
                         WorkflowEditor(projectID: projectID) { changed in
                             editing = false
                             if changed { refreshTick += 1 }
+                        }
+                    }
+                    .sheet(isPresented: Binding(
+                        get: { runningStep != nil },
+                        set: { if !$0 { runningStep = nil } }
+                    )) {
+                        if let step = runningStep {
+                            SuperTeamRunSheet(projectID: projectID, step: step) { runningStep = nil }
                         }
                     }
             }
@@ -699,7 +708,14 @@ struct PhasesView: View {
                     Text((step["roles"] as? [String] ?? []).map { schema?.role($0) ?? $0 }.joined(separator: ", "))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    personaCell(id: routeTarget, display: display, phaseOwn: (assigned["origin"] as? String) == "phase")
+                    WrappingHStack(spacing: 6, lineSpacing: 4) {
+                        personaCell(id: routeTarget, display: display, phaseOwn: (assigned["origin"] as? String) == "phase")
+                        if let mode = step["execution_mode"] as? String, ["council", "lanes", "review_panel"].contains(mode) {
+                            Button("Lancer…") { runningStep = step }
+                                .controlSize(.small)
+                                .help("Exécuter « \(StepMetaLabels.executionMode(mode)) » en parallèle (préflight G1 strict)")
+                        }
+                    }
                 }
             }
         }
@@ -719,7 +735,13 @@ struct PhasesView: View {
                     Text((step["roles"] as? [String] ?? []).map { schema?.role($0) ?? $0 }.joined(separator: ", "))
                         .font(.caption).foregroundStyle(.secondary)
                     StepMetaBadges(step: step, showSingle: false)
-                    personaCell(id: routeTarget, display: display, phaseOwn: (assigned["origin"] as? String) == "phase")
+                    WrappingHStack(spacing: 6, lineSpacing: 4) {
+                        personaCell(id: routeTarget, display: display, phaseOwn: (assigned["origin"] as? String) == "phase")
+                        if let mode = step["execution_mode"] as? String, ["council", "lanes", "review_panel"].contains(mode) {
+                            Button("Lancer…") { runningStep = step }
+                                .controlSize(.small)
+                        }
+                    }
                 }
                 Divider()
             }
@@ -1859,7 +1881,7 @@ struct TemplatesPage: View {
                         .font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("Les rôles métier sont traduits explicitement vers les 9 rôles Reprise (#307). Les modes conseil, couloirs et panel sont conservés ; leur exécution parallèle automatique reste suivie sur #653. Politique par défaut : Sans bloquant · Jalons critiques : Accord unanime.")
+                Text("Les rôles métier sont traduits explicitement vers les 9 rôles Reprise (#307). Les modes conseil, couloirs et panel se lancent en parallèle depuis Projets › Rôles (préflight G1 strict, prévisualisation à blanc disponible). Politique par défaut : Sans bloquant · Jalons critiques : Accord unanime.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let onOpenPersonas {
