@@ -177,6 +177,8 @@ def _read_private_json(path_str):
             os.close(fd)
 
 
+# Tours dont la réponse vient plus tard : pont fichiers Meta AI, file de l'app AutoClaw, runner détaché.
+DEFERRED_DISPATCH = ('files_inbox', 'autoclaw_app_queue', dsh_jobs.DISPATCH)
 CALL_CHAIN_ENV = 'REPRISE_CALL_CHAIN'
 MAX_DELEGATION_DEPTH = 3
 
@@ -1751,15 +1753,37 @@ class Bridge:
                                          thread_id=ident,
                                          account_key=self._account_key(backend),
                                          admissibility='granted')
+        return self._journaled(event_id, backend, lambda: self._dispatch_turn(
+            name, args, backend, question=question, ident=ident, mode=mode, routing=routing, policy=policy,
+            paths=paths, extra=extra, worker=worker, review_wt=review_wt, evidence_in=evidence_in,
+            detach=detach, detached=detached, event_id=event_id, on_turn=on_turn, on_stream=on_stream))
+
+    def _journaled(self, event_id, backend, dispatch):
+        """Seul endroit qui clôt l'événement de routage d'un tour lancé par le pont, exception comprise."""
+        import routing_events
+        try:
+            result = dispatch()
+        except Exception as error:  # arrêt du pont (BaseException) : issue incertaine, l'événement reste ouvert
+            try:
+                routing_events.finalize(self.db, event_id, routing_events.exception_state(backend, error))
+            except sqlite3.Error:
+                pass  # l'erreur du tour prime sur celle du journal
+            raise
+        # Réponse différée : le runner détaché clôt lui-même ; une file d'attente n'a pas encore d'issue.
+        if result.get('status') != 'admitted' or result.get('dispatch') not in DEFERRED_DISPATCH:
+            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
+        return result
+
+    def _dispatch_turn(self, name, args, backend, *, question, ident, mode, routing, policy, paths, extra, worker,
+                       review_wt, evidence_in, detach, detached, event_id, on_turn, on_stream):
+        """Lance le tour admis sur son backend et mémorise sa session ; le journal est tenu par _journaled."""
         if backend == 'foundation-models':
             result = apple_expert.review(self.root, question, paths=paths, **extra)
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result
         if backend == 'ironclaw':
             result = ironclaw.review(self.ironclaw_program, self.ironclaw_values, self.root, question,
                                      kind=args.get('kind', 'expertise'), level=args.get('level', 'standard'),
                                      paths=paths, timeout=300, **extra)
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'claude-desktop':
             max_wait = min(max(policy.get('wait_timeout', 0), 0), 600) if policy else 0
@@ -1769,7 +1793,6 @@ class Bridge:
                                           program=self.desktop_program, values=self.desktop_values,
                                           request_key=self.requests.active_key, tasks=self.desktop_tasks,
                                           max_wait=max_wait, **extra)
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'chatgpt':
             result = chatgpt_quick.review(self.root, question, kind=args.get('kind', 'expertise'),
@@ -1782,7 +1805,6 @@ class Bridge:
                 result = chatgpt_quick.finish_with_holder_dispatch(
                     self.root, self.chatgpt_state, result,
                     continue_of=ident if name == 'reprise_followup' else None)
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'metaai':
             # #258 lot 3 + #277 : admission asynchrone — enqueue + matérialisation
@@ -1802,20 +1824,14 @@ class Bridge:
                 # l'enfilement et inbox/<task_id>.json ; tout refus survient
                 # avant qu'une tâche n'existe.
                 if self.metaai_inbox is None:
-                    routing_events.finalize(self.db, event_id, 'dispatch_refused')
                     raise ValueError("Répertoire inbox Meta AI non résolu (bridge_root) ; corrigez la connexion Reprise metaai.json avant de redéléguer.")
                 task_id = metaai_taskstore.new_task_id()
-                try:
-                    bundle = metaai_bundle.publish(self.root, args['bundle'], self.metaai_inbox, task_id)
-                except Exception:
-                    routing_events.finalize(self.db, event_id, 'dispatch_refused')
-                    raise
+                bundle = metaai_bundle.publish(self.root, args['bundle'], self.metaai_inbox, task_id)
                 payload['bundle'] = {key: bundle[key] for key in ('commit', 'dir', 'manifest', 'files', 'bytes', 'over_recommended_budget')}
                 payload['bundle_sha256'] = bundle['sha256']
             task_id = self.metaai_tasks.enqueue('expert_delegate', payload, task_id=task_id)
             task = self.metaai_tasks.claim_next(task_id)
             if task is None:
-                routing_events.finalize(self.db, event_id, 'dispatch_refused')
                 if bundle is not None:
                     metaai_bundle.discard(self.metaai_inbox, task_id)
                 raise ValueError('Meta AI task ' + task_id + ' already claimed by another bridge process')
@@ -1823,7 +1839,6 @@ class Bridge:
                 # Garde défensive : ne jamais arriver à dispatch_write_inbox
                 # avec une inbox non résolue (Path(None) levait un TypeError
                 # générique, issue #267).
-                routing_events.finalize(self.db, event_id, 'dispatch_refused')
                 raise ValueError("Répertoire inbox Meta AI non résolu (bridge_root) ; corrigez la connexion Reprise metaai.json avant de redéléguer.")
             inbox_file = self.metaai_tasks.dispatch_write_inbox(task, self.metaai_inbox)
             # #288 : une admission asynchrone n'est pas un tour terminé —
@@ -1837,7 +1852,6 @@ class Bridge:
             if bundle is not None:
                 result['bundle_sha256'] = bundle['sha256']
                 result['bundle'] = payload['bundle']
-            routing_events.finalize(self.db, event_id, 'dispatched')
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'dsh':
             thread = ident if name == 'reprise_followup' else None
@@ -1879,7 +1893,6 @@ class Bridge:
                                     (self.scope, result['thread_id'], self.dsh_program, self.dsh_profile,
                                      routing['provider'], routing['model'], routing.get('effort'),
                                      result.get('overlay_digest')))
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'remote-ssh':
             timeout = min(policy.get('execution_deadline', remote_agent.DEFAULT_TIMEOUT), remote_agent.DEFAULT_TIMEOUT)
@@ -1889,12 +1902,10 @@ class Bridge:
                                             question=question, thread_id=None, paths=paths, timeout=timeout, **detached)
             result = remote_agent.review(routing['machine'], self.root, question, state=self.db_path.parent,
                                          paths=paths, timeout=timeout, **extra)
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result
         if backend == autoclaw_app.BACKEND:
             task_id = autoclaw_app.enqueue(question + extra.get('evidence', '') + claude_expert.context(self.root, paths),
                                            self.requests.active_key)
-            routing_events.finalize(self.db, event_id, 'dispatched')
             return {'status': 'admitted', 'response': None, 'task_id': task_id, 'backend': backend,
                     'dispatch': 'autoclaw_app_queue', 'last_visit': autoclaw_app.last_visit(),
                     'next_call': {'tool': 'wait_result', 'request_key': self.requests.active_key},
@@ -1921,7 +1932,6 @@ class Bridge:
                     self.db.execute('INSERT OR REPLACE INTO autoclaw_expert_routes VALUES (?,?,?,?,?,?,?,?)',
                                     (self.scope, result['thread_id'], self.autoclaw_program, self.autoclaw_home,
                                      str(self.root), routing['provider'], routing['model'], result.get('config_digest')))
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'antigravity-cli':
             result = antigravity_expert.review_cli(
@@ -1946,7 +1956,6 @@ class Bridge:
                     retry_after_seconds=result.get('retry_after_seconds'),
                     observed_at=time.time(),
                 )
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'antigravity-app':
             result = antigravity_expert.review_app(
@@ -1963,7 +1972,6 @@ class Bridge:
                     self.db.execute('INSERT OR REPLACE INTO antigravity_expert_routes VALUES (?,?,?,?,?,?)',
                                     (self.scope, result['thread_id'], backend, self.antigravity_app,
                                      '', str(self.root)))
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if worker and detach is not None and self.claude_subscription_only:
             import claude_worker
@@ -1972,7 +1980,6 @@ class Bridge:
             if refused:  # immédiat : aucun runner, aucune issue prise
                 result = refused | {'mode': 'implementation', 'issue': turn['issue'], 'backend': backend,
                                     'automatic_fallback': False}
-                routing_events.finalize(self.db, event_id, str(result['status']))
                 return result
             return self._spawn_detached(backend, detach, event_id, program=self.claude_program, route=routing,
                                         question=question, thread_id=turn['thread_id'], paths=None,
@@ -1980,13 +1987,11 @@ class Bridge:
                                         subscription_only=True, token_file=self.claude_worker_token_file, worker=turn)
         if worker:
             result = self._claude_work(name, args, question, ident, routing, on_turn)
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'claude-code' and detach is not None and self.claude_subscription_only:
             claude_expert.context(self.root, paths, max_bytes=200000)
             refused = self._claude_preflight()
             if refused:  # immédiat : aucun runner, aucun second préflight
-                routing_events.finalize(self.db, event_id, str(refused.get('status') or 'unknown'))
                 return refused | {'backend': backend, 'automatic_fallback': False, 'resumable': False}
             return self._spawn_detached(backend, detach, event_id, program=self.claude_program,
                                         route=routing, question=question, thread_id=ident,
@@ -2018,7 +2023,6 @@ class Bridge:
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO claude_expert_routes VALUES (?,?,?,?,?)',
                                     (self.scope, result['thread_id'], self.claude_program, result['model'], routing['effort']))
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         def persist_turn(event):
             if on_turn:
@@ -2064,12 +2068,10 @@ class Bridge:
                 if routing:
                     self.db.execute('INSERT OR REPLACE INTO expert_routes VALUES (?,?,?,?)',
                                     (self.scope, result['thread_id'], routing['model'], routing['effort']))
-        routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
         return result
 
     def _spawn_detached(self, backend, detach, event_id, **turn):
         """#646 : lance le runner d'un tour admis et rend son reçu « admitted »."""
-        import routing_events
         key = self.requests.active_key
         try:
             pid = dsh_jobs.spawn(self.db, self.db_path.parent, dict(
@@ -2078,7 +2080,6 @@ class Bridge:
                 expert_scope=self.scope, event_id=event_id, parent_pid=os.getpid(),
                 call_chain=list(self._next_call_chain(backend))))
         except OSError as error:
-            routing_events.finalize(self.db, event_id, 'engine_unavailable')
             return {'status': 'engine_unavailable', 'backend': backend, 'automatic_fallback': False,
                     'reason': 'Runner %s non lancé : %s.' % (backend, type(error).__name__)}
         return {'status': 'admitted', 'response': None, 'request_key': key,
