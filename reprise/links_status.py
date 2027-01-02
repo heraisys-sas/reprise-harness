@@ -33,6 +33,7 @@ ROUTES = {
     'claude-code': ('Claude Code · CLI', 'connectors', None),
     'claude-code-worker': ('Claude Code · worker', 'connectors', None),
     'dsh': ('DeepSeek Harness · CLI headless', 'connector:harness', None),
+    'dsh-vm': ('DSH · micro-VM (#313)', 'connector:harness', None),
     'autoclaw': ('AutoClaw · zcode headless', 'connectors', None),
     'antigravity-app': ('Antigravity.app · agentapi', 'connector:antigravity', None),
     'antigravity-cli': ('CLI agy · Google AI Studio', 'connector:antigravity', None),
