@@ -68,12 +68,94 @@ DEFAULT_CYCLE_TEMPLATE = {
 # de validate_cycle_template, dont ROLES reste fermé).
 DOMAIN_CYCLE_TEMPLATES = super_team_model.DOMAIN_TEMPLATES
 
+# Correspondance explicite rôles métier Super Team -> 9 rôles fermés #307 (choix d'agent, à valider, #883).
+DOMAIN_ROLE_MAP = {
+    'architecte': 'architecte',
+    'securite': 'red_team',
+    'maintenabilite': 'relecteur',
+    'correction': 'relecteur',
+    'tests': 'deterministe',
+    'worker': 'worker',
+    'integrateur': 'integrateur',
+    'directeur_artistique': 'architecte',
+    'graphiste': 'worker',
+    'accessibilite': 'relecteur',
+    'coherence_marque': 'relecteur',
+    'droits_usage': 'relecteur',
+    'gestionnaire_pieces': 'worker',
+    'saisie_comptable': 'worker',
+    'conformite': 'relecteur',
+    'comptable': 'relecteur',
+    'fiscaliste': 'relecteur',
+    'juriste': 'relecteur',
+    'operateur': 'operateur',
+}
+
 
 def domain_cycle_template(domain):
     """Copie indépendante (Q8) d'un gabarit de domaine."""
     if domain not in DOMAIN_CYCLE_TEMPLATES:
         raise ValueError(f'gabarit de domaine inconnu : {domain!r}')
     return copy.deepcopy(DOMAIN_CYCLE_TEMPLATES[domain])
+
+
+def super_team_to_workflow(domain):
+    """Convertit un gabarit Super Team (#653) en gabarits projet/cycle compatibles avec #416 (#883).
+
+    Les rôles métier ouverts sont traduits explicitement via DOMAIN_ROLE_MAP vers ROLES ;
+    les rôles d'origine restent conservés dans `domain_roles` sur chaque étape.
+    """
+    if domain not in DOMAIN_CYCLE_TEMPLATES:
+        raise ValueError(f'gabarit de domaine inconnu : {domain!r}')
+    tpl = DOMAIN_CYCLE_TEMPLATES[domain]
+    domain_roles = super_team_model.DOMAIN_ROLES[domain]
+    used_roles, steps = [], []
+    for raw in tpl['steps']:
+        raw_roles = list(raw.get('roles') or [])
+        for rid in raw_roles:
+            if rid not in DOMAIN_ROLE_MAP:
+                raise ValueError(f'rôle Super Team sans correspondance : {rid!r}')
+            if rid not in used_roles:
+                used_roles.append(rid)
+        step = {
+            'id': raw['id'],
+            'name': raw['name'],
+            'roles': list(dict.fromkeys(DOMAIN_ROLE_MAP[rid] for rid in raw_roles)),
+            'domain_roles': raw_roles,
+        }
+        for field in ('execution_mode', 'fresh_context', 'ship_policy', 'max_cycles'):
+            if raw.get(field) is not None:
+                step[field] = raw[field]
+        steps.append(step)
+    template_id = f'st-{domain}'
+    cycle_template = validate_cycle_template(template_id, {
+        'name': f"{tpl['name']} (Super Team)",
+        'steps': steps,
+    })
+    project_template = None
+    if tpl.get('phases'):
+        project_template = validate_project_template(template_id, {
+            'name': f"{tpl['name']} (Super Team)",
+            'phases': [{'id': phase['id'], 'name': phase['name']} for phase in tpl['phases']],
+        })
+    role_mapping = [
+        {
+            'domain_role': rid,
+            'domain_name': domain_roles[rid]['name'],
+            'right_profile': domain_roles[rid]['right_profile'],
+            'workflow_role': DOMAIN_ROLE_MAP[rid],
+            'workflow_role_label': ROLE_LABELS[DOMAIN_ROLE_MAP[rid]],
+        }
+        for rid in used_roles
+    ]
+    return {
+        'domain': domain,
+        'name': tpl['name'],
+        'cycle_template': cycle_template,
+        'project_template': project_template,
+        'role_mapping': role_mapping,
+        'declarative_modes': True,
+    }
 
 
 ASI1 = {'harness': 'dsh', 'provider': 'asi-cloud', 'model': 'asi1'}
@@ -229,6 +311,12 @@ def validate_cycle_template(template_id, body):
             if type(cycles) is not int or not (1 <= cycles <= super_team_model.MAX_CYCLES):
                 raise ValueError(f'étape {sid} : max_cycles entier 1..{super_team_model.MAX_CYCLES} attendu')
             entry['max_cycles'] = cycles
+        if 'domain_roles' in step and step['domain_roles'] is not None:
+            raw_roles = step['domain_roles']
+            if not isinstance(raw_roles, list) or not raw_roles or any(
+                    not isinstance(item, str) or not item.strip() for item in raw_roles):
+                raise ValueError(f'étape {sid} : domain_roles liste non vide de textes attendue')
+            entry['domain_roles'] = list(dict.fromkeys(item.strip() for item in raw_roles))
         clean.append(entry)
     return {'id': template_id, 'name': _text(body.get('name', template_id), 'gabarit.name', 120), 'steps': clean}
 

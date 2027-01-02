@@ -828,12 +828,20 @@ struct TemplateEditor: View {
 
 struct WorkflowEditor: View {
     var projectID: String
+    var initialSuperTeamDomain: String? = nil
     var onDone: (Bool) -> Void
     @State private var loaded: Loaded<Void> = .idle
     @State private var workflow: [String: Any] = [:]
     @State private var personas: [String: String] = [:]  // id → nom
     @State private var projectTemplates: [String: [String: Any]] = [:]
     @State private var cycleTemplates: [String: [String: Any]] = [:]
+    @State private var superTeamDomains: [(String, String)] = []
+    @State private var superTeamChoice = ""
+    @State private var superTeamCycle: [String: Any]?
+    @State private var superTeamProject: [String: Any]?
+    @State private var superTeamRoleMapping: [[String: Any]] = []
+    @State private var superTeamLoading = false
+    @State private var superTeamError: String?
     @State private var currentPhase = ""
     @State private var baseOrchestrator = ""
     @State private var baseSteps: [String: String] = [:]
@@ -863,22 +871,51 @@ struct WorkflowEditor: View {
         .padding(Layout.cardPadding)
         .frame(minWidth: 740, idealWidth: 800, minHeight: 540, idealHeight: 680)
         .task { if case .idle = loaded { load() } }
-        .onChange(of: projectTemplateChoice) { _, _ in
-            let valid = Set(phases.compactMap { $0["id"] as? String })
-            if !editingPhase.isEmpty, !valid.contains(editingPhase) { editingPhase = "" }
-            if !valid.contains(currentPhase), let first = phases.first?["id"] as? String { currentPhase = first }
+        .onChange(of: projectTemplateChoice) { _, value in
+            if !value.isEmpty { superTeamProject = nil }
+            syncPhaseSelection()
+        }
+        .onChange(of: cycleTemplateChoice) { _, value in
+            if !value.isEmpty, !superTeamChoice.isEmpty {
+                superTeamChoice = ""
+                superTeamCycle = nil
+                superTeamProject = nil
+                superTeamRoleMapping = []
+                superTeamError = nil
+            }
+        }
+        .onChange(of: superTeamChoice) { _, value in
+            if value.isEmpty {
+                superTeamCycle = nil
+                superTeamProject = nil
+                superTeamRoleMapping = []
+                superTeamError = nil
+                syncPhaseSelection()
+            } else if case .ready = loaded {
+                Task { await applySuperTeamSelection(value) }
+            }
         }
     }
 
+    private func syncPhaseSelection() {
+        let valid = Set(phases.compactMap { $0["id"] as? String })
+        if !editingPhase.isEmpty, !valid.contains(editingPhase) { editingPhase = "" }
+        if !valid.contains(currentPhase), let first = phases.first?["id"] as? String { currentPhase = first }
+    }
+
     private var phases: [[String: Any]] {
-        let template: [String: Any]? = projectTemplateChoice.isEmpty
-            ? workflow["project_template"] as? [String: Any] : projectTemplates[projectTemplateChoice]
+        let template: [String: Any]? = superTeamProject
+            ?? (projectTemplateChoice.isEmpty
+                ? workflow["project_template"] as? [String: Any]
+                : projectTemplates[projectTemplateChoice])
         return template?["phases"] as? [[String: Any]] ?? []
     }
 
     private var steps: [[String: Any]] {
-        let template: [String: Any]? = cycleTemplateChoice.isEmpty
-            ? workflow["cycle_template"] as? [String: Any] : cycleTemplates[cycleTemplateChoice]
+        let template: [String: Any]? = superTeamCycle
+            ?? (cycleTemplateChoice.isEmpty
+                ? workflow["cycle_template"] as? [String: Any]
+                : cycleTemplates[cycleTemplateChoice])
         return template?["steps"] as? [[String: Any]] ?? []
     }
 
@@ -897,14 +934,45 @@ struct WorkflowEditor: View {
         ScrollView {
             Form {
                 Section("Gabarits du projet") {
+                    if !superTeamDomains.isEmpty {
+                        Picker("Patron Super Team", selection: $superTeamChoice) {
+                            Text("Aucun (utiliser les gabarits ci-dessous)").tag("")
+                            ForEach(superTeamDomains, id: \.0) { domain, label in
+                                Text("\(label) (Super Team)").tag(domain)
+                            }
+                        }
+                        if superTeamLoading {
+                            InlineStatus(busy: true, message: "Conversion du patron Super Team…")
+                        }
+                        if let superTeamError {
+                            Label(superTeamError, systemImage: StatusTone.problem.symbol)
+                                .font(.caption).foregroundStyle(StatusTone.problem.color)
+                        }
+                        if !superTeamChoice.isEmpty, !superTeamRoleMapping.isEmpty {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Correspondance des rôles métier → rôles Reprise :").font(.caption.weight(.semibold))
+                                ForEach(Array(superTeamRoleMapping.enumerated()), id: \.offset) { _, row in
+                                    let dName = row["domain_name"] as? String ?? row["domain_role"] as? String ?? "?"
+                                    let wLabel = row["workflow_role_label"] as? String ?? row["workflow_role"] as? String ?? "?"
+                                    Text("• \(dName) → \(wLabel)").font(.caption).foregroundStyle(.secondary)
+                                }
+                                if superTeamProject != nil {
+                                    Text("Les phases du projet seront aussi remplacées par celles de « Lancement produit » (3 phases).")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Text("Les modes conseil / couloirs / panel sont conservés et affichés ; leur exécution parallèle automatique reste suivie sur #653.")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     Picker("Phases", selection: $projectTemplateChoice) {
-                        Text("Copie actuelle du projet").tag("")
+                        Text(superTeamProject != nil ? "Phases du patron Super Team" : "Copie actuelle du projet").tag("")
                         ForEach(projectTemplates.keys.sorted(), id: \.self) { key in
                             Text("Réappliquer « \(projectTemplates[key]?["name"] as? String ?? key) »").tag(key)
                         }
                     }
                     Picker("Cycle", selection: $cycleTemplateChoice) {
-                        Text("Copie actuelle du projet").tag("")
+                        Text(superTeamCycle != nil ? "Cycle du patron Super Team" : "Copie actuelle du projet").tag("")
                         ForEach(cycleTemplates.keys.sorted(), id: \.self) { key in
                             Text("Réappliquer « \(cycleTemplates[key]?["name"] as? String ?? key) »").tag(key)
                         }
@@ -938,7 +1006,9 @@ struct WorkflowEditor: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(step["name"] as? String ?? sid)
-                                Text("rôle : " + (step["roles"] as? [String] ?? []).map { schema?.role($0) ?? $0 }.joined(separator: ", "))
+                                let stdRoles = (step["roles"] as? [String] ?? []).map { schema?.role($0) ?? $0 }.joined(separator: ", ")
+                                let domainRoles = (step["domain_roles"] as? [String] ?? [])
+                                Text("rôle : " + stdRoles + (domainRoles.isEmpty ? "" : " (métier : \(domainRoles.joined(separator: ", ")))"))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -947,7 +1017,8 @@ struct WorkflowEditor: View {
             }
             .formStyle(.grouped)
         }
-        ProposeApplyBar(invalidationKey: jsonArgument(composedBody()),
+        ProposeApplyBar(canPropose: !superTeamLoading,
+                        invalidationKey: jsonArgument(composedBody()),
                         propose: { await run(nil) },
                         apply: { sha in await run(sha) },
                         onApplied: { onDone(true) })
@@ -1001,10 +1072,14 @@ struct WorkflowEditor: View {
             clean["steps"] = stepTable
             if clean["orchestrator"] != nil || !stepTable.isEmpty { phaseTables[phase] = clean }
         }
-        let projectTemplate: [String: Any]? = projectTemplateChoice.isEmpty
-            ? workflow["project_template"] as? [String: Any] : projectTemplates[projectTemplateChoice]
-        let cycleTemplate: [String: Any]? = cycleTemplateChoice.isEmpty
-            ? workflow["cycle_template"] as? [String: Any] : cycleTemplates[cycleTemplateChoice]
+        let projectTemplate: [String: Any]? = superTeamProject
+            ?? (projectTemplateChoice.isEmpty
+                ? workflow["project_template"] as? [String: Any]
+                : projectTemplates[projectTemplateChoice])
+        let cycleTemplate: [String: Any]? = superTeamCycle
+            ?? (cycleTemplateChoice.isEmpty
+                ? workflow["cycle_template"] as? [String: Any]
+                : cycleTemplates[cycleTemplateChoice])
         let current = phaseIDs.contains(currentPhase) ? currentPhase : (phaseIDs.first ?? currentPhase)
         return ["project_template": projectTemplate ?? [:], "cycle_template": cycleTemplate ?? [:],
                 "current_phase": current, "base": base, "phases": phaseTables]
@@ -1017,6 +1092,31 @@ struct WorkflowEditor: View {
         return await RepriseCLI.run(args, input: composedBody())
     }
 
+    private func applySuperTeamSelection(_ domain: String) async {
+        superTeamLoading = true
+        superTeamError = nil
+        let result = await RepriseCLI.run(["super-team", "export-workflow", "--domain", domain])
+        guard superTeamChoice == domain else { return }
+        superTeamLoading = false
+        guard result["status"] as? String == "ok", let cycle = result["cycle_template"] as? [String: Any] else {
+            superTeamError = editorFailure(result)
+            superTeamCycle = nil
+            superTeamProject = nil
+            superTeamRoleMapping = []
+            return
+        }
+        cycleTemplateChoice = ""
+        superTeamCycle = cycle
+        if let project = result["project_template"] as? [String: Any] {
+            projectTemplateChoice = ""
+            superTeamProject = project
+        } else {
+            superTeamProject = nil
+        }
+        superTeamRoleMapping = result["role_mapping"] as? [[String: Any]] ?? []
+        syncPhaseSelection()
+    }
+
     private func load() {
         loaded = .loading
         Task {
@@ -1024,7 +1124,8 @@ struct WorkflowEditor: View {
             async let personaList = RepriseCLI.run(["catalog-list", "--kind", "persona"])
             async let projectList = RepriseCLI.run(["catalog-list", "--kind", "project_template"])
             async let cycleList = RepriseCLI.run(["catalog-list", "--kind", "cycle_template"])
-            let (show, people, projects, cycles) = await (shown, personaList, projectList, cycleList)
+            async let stList = RepriseCLI.run(["super-team", "templates"])
+            let (show, people, projects, cycles, st) = await (shown, personaList, projectList, cycleList, stList)
             for result in [show, people, projects, cycles] where result["status"] as? String != "ok" {
                 loaded = .failed(editorFailure(result)); return
             }
@@ -1040,6 +1141,11 @@ struct WorkflowEditor: View {
             }
             projectTemplates = bodies(projects)
             cycleTemplates = bodies(cycles)
+            if let domains = st["domains"] as? [String: [String: Any]] {
+                superTeamDomains = domains.keys.sorted().map { key in
+                    (key, domains[key]?["name"] as? String ?? key)
+                }
+            }
             currentPhase = workflow["current_phase"] as? String ?? ""
             let base = workflow["base"] as? [String: Any] ?? [:]
             baseOrchestrator = base["orchestrator"] as? String ?? ""
@@ -1054,6 +1160,10 @@ struct WorkflowEditor: View {
             }
             overrides = tables
             schema = await EditorSchema.load()
+            if let domain = initialSuperTeamDomain, !domain.isEmpty {
+                superTeamChoice = domain
+                await applySuperTeamSelection(domain)
+            }
             loaded = .ready(())
         }
     }

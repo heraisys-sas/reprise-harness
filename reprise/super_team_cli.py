@@ -67,6 +67,10 @@ def _build_parser():
     tpl_group.add_argument('--all', action='store_true',
                            help='retourner le résumé et le détail complet de tous les domaines en un seul appel')
 
+    exp = sub.add_parser('export-workflow',
+                         help='convertir un gabarit Super Team en gabarits compatibles avec project-workflow (#883)')
+    exp.add_argument('--domain', required=True, choices=tuple(super_team_model.DOMAIN_TEMPLATES))
+
     pol = sub.add_parser('policy', help='calculer la politique de sortie effective (no_blocker / all_approve)')
     pol.add_argument('--domain', required=True, choices=tuple(super_team_model.DOMAIN_TEMPLATES))
     pol.add_argument('--phase')
@@ -153,6 +157,10 @@ def _dispatch(args):
                 },
             })
         return _emit({'domains': domains})
+
+    if cmd == 'export-workflow':
+        import project_workflow
+        return _emit({'status': 'ok', **project_workflow.super_team_to_workflow(args.domain)})
 
     if cmd == 'policy':
         return _emit({

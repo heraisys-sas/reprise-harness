@@ -53,6 +53,14 @@ class SuperTeamCliTests(unittest.TestCase):
                 super_team_cli.main(['templates', '--all', '--domain', 'logiciel'])
         self.assertEqual(conflict.exception.code, 2)
 
+        for domain in ('logiciel', 'creation_graphique', 'admin_compta', 'hybride'):
+            code, exported = run_cli(['export-workflow', '--domain', domain])
+            self.assertEqual((code, exported['status'], exported['domain']), (0, 'ok', domain))
+            self.assertTrue(exported['role_mapping'])
+            self.assertEqual(exported['declarative_modes'], True)
+        code, hybride = run_cli(['export-workflow', '--domain', 'hybride'])
+        self.assertEqual(len(hybride['project_template']['phases']), 3)
+
         code, pol = run_cli(['policy', '--domain', 'logiciel', '--phase', 'stabilisation'])
         self.assertEqual((code, pol['ship_policy']), (0, 'all_approve'))
 
